@@ -10,15 +10,20 @@ project along, port the changes you need; the guides in [docs/](docs/) cover the
   under the pointer) until the first ordinary click. The client now keeps `<html data-input="pointer" | "keyboard">`
   (`lib/input-modality.ts`, mounted by `components/common/InputModalityTracker.tsx` in the root layout), Tailwind's
   `focus-visible:` variant stays off in pointer mode, and a global rule drops plain-CSS focus outlines in pointer
-  mode. Text fields keep their focus look.
+  mode. Text fields still show focus for mouse users too.
 - Keyboard focus has one quiet style everywhere: a 1px accent line on the element's own edge and a faint accent tint
-  inside, with nothing drawn outside the element (it replaces the 3px half-transparent rings). Primary and
-  destructive buttons get the edge plus a 1px page-coloured line inside it, since their fill is the accent; menu
-  items and select options keep their highlight only.
+  inside, with nothing drawn outside the element (it replaces the 3px half-transparent rings). Accent-filled controls
+  (primary and destructive buttons, hand-styled `bg-primary` / `bg-destructive` links) get the edge plus a 1px
+  page-coloured line inside it, since their fill is the accent; menu items and select options keep their highlight
+  only.
+- Text fields lose the 3px glow too: focus turns the field's own border accent, an invalid field's border is red, and a
+  focused invalid field also gets a faint red tint inside, so focus stays visible on a field with an error.
 - To port into an older project: copy those two files, add `data-input="pointer"` to `<html>` and mount the tracker
-  in `app/layout.tsx`, copy the `@custom-variant focus-visible` line and the three "Focus rings" / "Keyboard focus"
-  / "Filled controls" rules at the end of `app/globals.css`, and change any `focus:ring` (for example a dialog's
-  close button) to `focus-visible:ring`. Remove any own `:focus-visible { outline }` a menu item or option has.
+  in `app/layout.tsx`, copy the `@custom-variant focus-visible` line and the four focus rules at the end of
+  `app/globals.css` ("Focus rings", "Keyboard focus", "Filled controls", "Text fields"), and change any `focus:ring`
+  (for example a dialog's close button) to `focus-visible:ring`. In `components/ui/input.tsx` (and a textarea, if
+  you have one) keep only `focus-visible:border-ring` and `aria-invalid:border-destructive` from the focus and
+  invalid classes. Remove any own `:focus-visible { outline }` a menu item or option has.
 
 ## 4.0.1 (2026-10-20)
 

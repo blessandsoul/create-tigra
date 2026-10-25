@@ -53,12 +53,31 @@ describe('focus rings are keyboard-only', () => {
     // The primary fill equals --ring here, so the accent edge alone would vanish on a primary button.
     const filled = globals.match(/\nhtml\[data-input='keyboard'\] :is\(([^{]+)\):focus-visible \{([^}]+)\}/u);
     expect(filled).not.toBeNull();
-    for (const part of ["[data-slot='button'][data-variant='default']", "[data-slot='button'][data-variant='destructive']"]) {
+    // Hand-styled fills count too (the welcome page's links are `bg-primary` anchors, not the UI kit's Button).
+    for (const part of ["[data-slot='button'][data-variant='default']", "[data-slot='button'][data-variant='destructive']",
+      '.bg-primary', '.bg-destructive']) {
       expect(filled![1]).toContain(part);
     }
     expect(filled![2].trim()).toBe('box-shadow: inset 0 0 0 2px var(--background) !important;');
     // Same specificity as the general rule, so it must come after it to win.
     expect(filled!.index).toBeGreaterThan(globals.indexOf("\nhtml[data-input='keyboard'] :focus-visible:not("));
+  });
+
+  it('text fields show focus by their border turning accent, never a glow outside the field', () => {
+    // Text fields keep a focus look for mouse users too (you need to see where you type), so it follows the same
+    // "nothing outside the element" rule: accent border on focus, red border when invalid, no ring.
+    const input = read('components/ui/input.tsx');
+    expect(input).toContain('focus-visible:border-ring');
+    expect(input).toContain('aria-invalid:border-destructive');
+    expect(input).not.toMatch(/focus-visible:ring|aria-invalid:ring/u);
+  });
+
+  it('a focused invalid field keeps its red border and gets a faint red tint, so focus stays visible', () => {
+    // The red border is the same with or without focus; without the old red glow, the tint is what marks focus.
+    const rule = globals.match(/\n:is\(([^{]+)\)\[aria-invalid='true'\]:focus-visible \{([^}]+)\}/u);
+    expect(rule).not.toBeNull();
+    for (const field of ['textarea', 'select', 'input:not(']) expect(rule![1]).toContain(field);
+    expect(rule![2]).toMatch(/box-shadow: inset 0 0 0 100vmax color-mix\(in srgb, transparent \d+%, var\(--destructive\)\) !important;/u);
   });
 
   it('no UI kit component draws a ring on plain :focus (it would show on every mouse click)', () => {

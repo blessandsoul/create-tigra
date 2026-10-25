@@ -126,7 +126,7 @@ html[data-input='pointer'] :focus:not(textarea, select, [contenteditable]:not([c
  * or hugs a borderless edge) and a faint accent tint painted under the content (an inset shadow, so backgrounds and
  * images stay). Nothing grows outside the element. Replaces the browser's default ring and the UI kit's
  * `focus-visible:ring-*` rings while the keyboard is in use.
- * Not here: text fields (their own focus look), menu items and select options (their highlight is the focus), and
+ * Not here: text fields (their border turns accent, components/ui/input.tsx), menu items and select options (their highlight is the focus), and
  * focus targets that are not tab stops (tabindex -1: a main region after a skip link, menus, dialogs).
  * `transparent` comes first in the color-mix() on purpose: Tailwind's build copies the first colour into a fallback for
  * browsers without color-mix(), so those get no tint (just the edge) instead of a control filled with the accent. */
@@ -136,10 +136,18 @@ html[data-input='keyboard'] :focus-visible:not(textarea, select, [contenteditabl
   box-shadow: inset 0 0 0 100vmax color-mix(in srgb, transparent 92%, var(--ring)) !important;
 }
 
-/* Filled controls (primary and destructive buttons; shadcn checkboxes and switches once added): the primary fill is
- * the ring colour, so the edge alone would vanish, and a tint does not show on a strong fill. They keep the edge above
- * and get a 1px page-coloured line just inside it, which reads on any fill. Same specificity as the rule above, so it
- * must stay after it. */
-html[data-input='keyboard'] :is([data-slot='button'][data-variant='default'], [data-slot='button'][data-variant='destructive'], [data-slot='checkbox'][data-state='checked'], [data-slot='switch'][data-state='checked']):focus-visible {
+/* Filled controls (primary and destructive buttons, hand-styled `bg-primary` / `bg-destructive` links and buttons;
+ * shadcn checkboxes and switches once added): the primary fill is the ring colour, so the edge alone would vanish, and
+ * a tint does not show on a strong fill. They keep the edge above and get a 1px page-coloured line just inside it,
+ * which reads on any fill. Same specificity as the rule above, so it must stay after it. */
+html[data-input='keyboard'] :is([data-slot='button'][data-variant='default'], [data-slot='button'][data-variant='destructive'], .bg-primary, .bg-destructive, [data-slot='checkbox'][data-state='checked'], [data-slot='switch'][data-state='checked']):focus-visible {
   box-shadow: inset 0 0 0 2px var(--background) !important;
+}
+
+/* Text fields show focus on their own border (accent, components/ui/input.tsx), for mouse and keyboard alike. An
+ * invalid field's border stays red with or without focus, so a focused one also gets a faint red tint inside;
+ * otherwise a keyboard user could not see which field with an error they are in. `transparent` first for the same
+ * fallback reason as above. */
+:is(textarea, select, input:not([type='button'], [type='submit'], [type='reset'], [type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color'], [type='image']))[aria-invalid='true']:focus-visible {
+  box-shadow: inset 0 0 0 100vmax color-mix(in srgb, transparent 92%, var(--destructive)) !important;
 }
