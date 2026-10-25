@@ -34,6 +34,33 @@ describe('focus rings are keyboard-only', () => {
     expect((before.match(/\{/gu) ?? []).length).toBe((before.match(/\}/gu) ?? []).length);
   });
 
+  it('keyboard focus is one style everywhere: a 1px accent edge on the element and a faint tint, never outside it', () => {
+    const rule = globals.match(/\nhtml\[data-input='keyboard'\] :focus-visible:not\(([^{]+)\) \{([^}]+)\}/u);
+    expect(rule).not.toBeNull();
+    const [, excluded, body] = rule!;
+    expect(body).toContain('outline: 1px solid var(--ring) !important;');
+    expect(body).toContain('outline-offset: -1px !important;');
+    // `transparent` first: Tailwind's build copies the FIRST colour of a color-mix() into a fallback for browsers
+    // without it; `var(--ring)` first would fill the whole control with the accent there.
+    expect(body).toMatch(/box-shadow: inset 0 0 0 100vmax color-mix\(in srgb, transparent \d+%, var\(--ring\)\) !important;/u);
+    // Menus and select options keep their highlight only; programmatic focus targets are not tab stops.
+    for (const part of ["[role='menuitem']", "[role='option']", "[tabindex='-1']", 'textarea']) expect(excluded).toContain(part);
+    const before = globals.slice(0, rule!.index);
+    expect((before.match(/\{/gu) ?? []).length).toBe((before.match(/\}/gu) ?? []).length);
+  });
+
+  it('filled controls add a page-coloured line inside the edge instead of the tint', () => {
+    // The primary fill equals --ring here, so the accent edge alone would vanish on a primary button.
+    const filled = globals.match(/\nhtml\[data-input='keyboard'\] :is\(([^{]+)\):focus-visible \{([^}]+)\}/u);
+    expect(filled).not.toBeNull();
+    for (const part of ["[data-slot='button'][data-variant='default']", "[data-slot='button'][data-variant='destructive']"]) {
+      expect(filled![1]).toContain(part);
+    }
+    expect(filled![2].trim()).toBe('box-shadow: inset 0 0 0 2px var(--background) !important;');
+    // Same specificity as the general rule, so it must come after it to win.
+    expect(filled!.index).toBeGreaterThan(globals.indexOf("\nhtml[data-input='keyboard'] :focus-visible:not("));
+  });
+
   it('no UI kit component draws a ring on plain :focus (it would show on every mouse click)', () => {
     const offenders = readdirSync(join(src, 'components/ui')).filter((file) => file.endsWith('.tsx'))
       .filter((file) => /(^|[\s"'`])focus:(ring|outline-(?!hidden|none))/u.test(read(`components/ui/${file}`)));
