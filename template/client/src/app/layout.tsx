@@ -4,6 +4,7 @@ import type React from 'react';
 import { Inter, JetBrains_Mono } from 'next/font/google';
 
 import { Providers } from './providers';
+import { InputModalityTracker } from '@/components/common/InputModalityTracker';
 import { APP_NAME } from '@/lib/constants/app.constants';
 import { SESSION_MARKER_COOKIE } from '@/lib/utils/session-marker';
 import './globals.css';
@@ -49,13 +50,17 @@ export default async function RootLayout({
     // The font preset consumes these next/font variables from :root. Keep the
     // generated classes on <html>; variables introduced only on <body> cannot
     // resolve the root-scoped Tailwind font tokens.
+    // data-input: focus rings are keyboard-only. The page starts in pointer mode, so nothing shows a ring before the
+    // first key press; InputModalityTracker switches it (lib/input-modality.ts, globals.css "Focus rings").
     <html
       lang="en"
       className={`${inter.variable} ${jetbrainsMono.variable}`}
+      data-input="pointer"
       suppressHydrationWarning
     >
       <body className="font-sans antialiased">
         <Providers nonce={nonce} hasSession={hasSession}>{children}</Providers>
+        <InputModalityTracker />
       </body>
     </html>
   );

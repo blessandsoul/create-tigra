@@ -3,6 +3,18 @@
 A generated project never changes after it is created: these notes say what new projects get. To bring an older
 project along, port the changes you need; the guides in [docs/](docs/) cover the ones that need care.
 
+## Unreleased
+
+- Focus rings show only for keyboard users. Radix menus and selects cancel the mouse press on their trigger and then
+  move focus by script, so Chrome treated mouse use as keyboard use and drew focus rings (for example on a menu item
+  under the pointer) until the first ordinary click. The client now keeps `<html data-input="pointer" | "keyboard">`
+  (`lib/input-modality.ts`, mounted by `components/common/InputModalityTracker.tsx` in the root layout), Tailwind's
+  `focus-visible:` variant stays off in pointer mode, and a global rule drops plain-CSS focus outlines in pointer
+  mode. Text fields keep their focus look; keyboard users keep every ring.
+- To port into an older project: copy those two files, add `data-input="pointer"` to `<html>` and mount the tracker
+  in `app/layout.tsx`, copy the `@custom-variant focus-visible` line and the "Focus rings" rule at the end of
+  `app/globals.css`, and change any `focus:ring` (for example a dialog's close button) to `focus-visible:ring`.
+
 ## 4.0.1 (2026-10-20)
 
 Documentation only, no code changes.

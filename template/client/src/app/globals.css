@@ -29,6 +29,13 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* Focus rings are for keyboard users. Tailwind's own focus-visible variant is replaced so that every `focus-visible:`
+ * utility (rings, borders) stays off while the page is in pointer mode (`<html data-input>`, set by
+ * lib/input-modality.ts). Text fields keep their focus look in every mode: it shows where the visitor is typing.
+ * Static selection rings (a plain `ring-2`) are untouched; see "Focus rings" at the end of this file for plain-CSS
+ * outlines. */
+@custom-variant focus-visible (&:focus-visible:where(:not([data-input='pointer'] *), textarea, select, [contenteditable]:not([contenteditable='false']), input:not([type='button'], [type='submit'], [type='reset'], [type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color'], [type='image'])));
+
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -104,4 +111,12 @@
   html[data-smooth-navigation="pending"] body {
     min-height: var(--smooth-navigation-min-height);
   }
+}
+
+/* Focus rings. Radix menus and selects move focus by script after a mouse click, and Chrome then reports
+ * `:focus-visible`, so keyboard-only rings appeared for mouse users. In pointer mode (lib/input-modality.ts) no focused
+ * element draws an outline, except text fields. Unlayered and !important on purpose: it must beat Tailwind's layered
+ * utilities and any CSS module's `:focus-visible { outline }`. Keyboard mode keeps every ring (WCAG 2.4.7). */
+html[data-input='pointer'] :focus:not(textarea, select, [contenteditable]:not([contenteditable='false']), input:not([type='button'], [type='submit'], [type='reset'], [type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color'], [type='image'])) {
+  outline: none !important;
 }
