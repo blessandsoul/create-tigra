@@ -8,6 +8,7 @@ Every implementation change MUST include a human-readability pass. Add or update
 
 - `bin/create-tigra.js` is the CLI entry point and copies `template/` into new applications.
 - `template/` is the canonical scaffold. Fix new-project behavior there; generated scratch applications are not authoritative.
+- Put shared rules for generated apps in `template/AGENTS.md` and client or server specifics in the corresponding scoped `AGENTS.md`. Keep each `CLAUDE.md` as an `@AGENTS.md` import so both agents receive the same rules.
 - `template/.agents/skills/` contains Codex-native repository skills copied into every generated application. Keep vendored licenses and source provenance with third-party skills.
 - `modules/` contains optional feature payloads and `lib/patchers/` applies them to generated projects.
 - Generated apps have an independent Next.js client and Fastify server. The server owns authorization, business rules, and security validation; the client owns presentation and UX validation.

@@ -227,7 +227,7 @@ function registerAddCommand(program) {
         process.exit(1);
       }
 
-      const availableModules = ['email-verification'];
+      const availableModules = ['email-verification', 'metrics', 'diagnostics'];
 
       if (!availableModules.includes(moduleName)) {
         console.error(chalk.red(`  Unknown module: "${moduleName}"`));
@@ -238,6 +238,39 @@ function registerAddCommand(program) {
         }
         console.log();
         process.exit(1);
+      }
+
+      if (moduleName === 'metrics') {
+        const spinner = ora('Adding performance metrics module...').start();
+        try {
+          const { applyMetricsModule } = await import('../lib/patchers/metrics.patcher.js');
+          const installed = await applyMetricsModule(projectDir);
+          spinner.succeed(installed ? 'Performance metrics module added!' : 'Performance metrics is already installed.');
+          if (installed) {
+            console.log('  Apply the Prisma migration and regenerate the client from server/.');
+            console.log('  See server/docs/performance.md for settings and the admin API.');
+          }
+        } catch (error) {
+          spinner.fail('Failed to add performance metrics');
+          console.error(chalk.red(`\n  ${error.message}\n`));
+          process.exit(1);
+        }
+        return;
+      }
+
+      if (moduleName === 'diagnostics') {
+        const spinner = ora('Adding error and warning diagnostics...').start();
+        try {
+          const { applyDiagnosticsModule } = await import('../lib/patchers/diagnostics.patcher.js');
+          const installed = await applyDiagnosticsModule(projectDir);
+          spinner.succeed(installed ? 'Diagnostics module added!' : 'Diagnostics is already installed.');
+          if (installed) console.log('  Apply the Prisma migration and regenerate the client from server/. See server/docs/diagnostics.md.');
+        } catch (error) {
+          spinner.fail('Failed to add diagnostics');
+          console.error(chalk.red(`\n  ${error.message}\n`));
+          process.exit(1);
+        }
+        return;
       }
 
       if (moduleName === 'email-verification') {
@@ -362,6 +395,26 @@ async function main() {
         hint: 'Users must verify email before accessing the app',
       });
 
+      const { enableMetrics } = await ask({
+        type: 'toggle',
+        name: 'enableMetrics',
+        message: 'Enable performance metrics?',
+        initial: false,
+        active: 'Yes',
+        inactive: 'No',
+        hint: 'Collect request, runtime and browser measurements',
+      });
+
+      const { enableDiagnostics } = await ask({
+        type: 'toggle',
+        name: 'enableDiagnostics',
+        message: 'Enable error and warning tracking?',
+        initial: false,
+        active: 'Yes',
+        inactive: 'No',
+        hint: 'Store grouped server diagnostics for agents',
+      });
+
       // Generate random port offset (1-200) so multiple projects don't conflict
       const portOffset = crypto.randomInt(1, 201);
 
@@ -424,6 +477,14 @@ async function main() {
           const { applyEmailVerificationModule } = await import('../lib/patchers/email-verification.patcher.js');
           await applyEmailVerificationModule(targetDir);
         }
+        if (enableMetrics) {
+          const { applyMetricsModule } = await import('../lib/patchers/metrics.patcher.js');
+          await applyMetricsModule(targetDir);
+        }
+        if (enableDiagnostics) {
+          const { applyDiagnosticsModule } = await import('../lib/patchers/diagnostics.patcher.js');
+          await applyDiagnosticsModule(targetDir);
+        }
 
         spinner.succeed('Project scaffolded successfully!');
       } catch (error) {
@@ -483,6 +544,16 @@ async function main() {
       if (enableVerification) {
         console.log(dim('  Email verification: ') + green('enabled'));
         console.log(dim('  Set RESEND_API_KEY in server/.env to send emails'));
+        console.log();
+      }
+      if (enableMetrics) {
+        console.log(dim('  Performance metrics: ') + green('enabled after migration'));
+        console.log(dim('  See server/docs/performance.md for the admin API and collection settings'));
+        console.log();
+      }
+      if (enableDiagnostics) {
+        console.log(dim('  Error and warning diagnostics: ') + green('enabled after migration'));
+        console.log(dim('  See server/docs/diagnostics.md for agent read commands'));
         console.log();
       }
       console.log(dim('  Tip: ') + 'npm run docker:down' + dim(' to stop infrastructure'));

@@ -1,0 +1,18 @@
+// Immutable aggregate per process, UTC window, and metric dimensions.
+model MetricBucket {
+  id          String   @id @db.Char(64)
+  bucketStart DateTime @map("bucket_start") @db.DateTime(3)
+  kind        String   @db.VarChar(24)
+  label       String   @db.VarChar(191)
+  method      String   @db.VarChar(16)
+  unit        String   @db.VarChar(12)
+  count       Int      @db.UnsignedInt
+  sum         Float
+  bounds      Json
+  histogram   Json
+  release     String?  @db.VarChar(64)
+
+  @@index([bucketStart, id])
+  @@index([kind, bucketStart, id])
+  @@map("metric_buckets")
+}

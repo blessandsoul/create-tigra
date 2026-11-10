@@ -3,7 +3,12 @@
 A generated project never changes after it is created: these notes say what new projects get. To bring an older
 project along, port the changes you need; the guides in [docs/](docs/) cover the ones that need care.
 
-## Unreleased
+## 4.1.0 (2026-11-10)
+
+- Add optional performance metrics for Fastify requests, Node runtime health, named operations, and Next.js Web Vitals. The module stores five-minute aggregates in MySQL and provides a read-only admin API.
+- Add optional error and warning tracking with sanitized diagnostic samples, an hourly MySQL view, and a read-only admin API for agent investigations.
+- Choose either module independently in the wizard or install it later with `npx create-tigra add metrics` or `npx create-tigra add diagnostics`. Each module adds its own migration and maintenance guidance.
+- Expand generated agent guidance on architecture and reuse. Search the relevant client or server code for the closest behavior and follow imports and callers before adding a new implementation.
 
 - Focus rings show only for keyboard users. Radix menus and selects cancel the mouse press on their trigger and then
   move focus by script, so Chrome treated mouse use as keyboard use and drew focus rings (for example on a menu item

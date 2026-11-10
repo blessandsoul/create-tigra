@@ -1,0 +1,22 @@
+// An immutable contribution from one process and flush batch.
+model DiagnosticBucket {
+  id          String   @id @db.Char(64)
+  bucketStart DateTime @map("bucket_start") @db.DateTime(3)
+  hourStart   DateTime @map("hour_start") @db.DateTime(3)
+  groupId     String   @map("group_id") @db.Char(64)
+  severity    String   @db.VarChar(8)
+  source      String   @db.VarChar(12)
+  label       String   @db.VarChar(191)
+  code        String?  @db.VarChar(64)
+  message     String   @db.VarChar(255)
+  frames      Json
+  occurrences Int      @db.UnsignedInt
+  firstSeen   DateTime @map("first_seen") @db.DateTime(3)
+  lastSeen    DateTime @map("last_seen") @db.DateTime(3)
+  release     String?  @db.VarChar(64)
+
+  @@index([bucketStart, severity, groupId])
+  @@index([hourStart, severity, groupId])
+  @@index([groupId, bucketStart])
+  @@map("diagnostic_buckets")
+}

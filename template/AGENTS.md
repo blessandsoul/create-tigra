@@ -1,6 +1,22 @@
 # Agent instructions
 
-**Read the scoped file first.** Before changing anything in `server/`, read `server/AGENTS.md`; before changing anything in `client/`, read `client/AGENTS.md`. Claude Code loads them by itself when it opens files there. Codex does not: it loads only the AGENTS.md files from the project root down to the folder it was started in, so started here it never sees them.
+**Read the scoped rules before editing.** For `server/` work, read [server/AGENTS.md](server/AGENTS.md). For `client/` work, read [client/AGENTS.md](client/AGENTS.md). Read both for a change that crosses the API boundary.
+
+## Architecture rules
+
+- Keep the Next.js App Router client and Fastify API independently deployable. The server uses Prisma, MySQL, and Redis and owns authorization, business rules, and authoritative validation. The client owns presentation, interaction, and validation feedback.
+- Extend the domain that already owns the behavior. Use the existing route, controller, service, and repository boundaries on the server. Keep client feature behavior in its domain and reuse shared components and theme tokens for UI.
+- Use the existing shared contracts for API paths, responses, authentication, and security. Extend the owning code when behavior changes so all callers use the same policy.
+- Use `server/prisma/schema.prisma` and Prisma migrations for database changes. Define environment variables in `server/src/config/env.ts` or `client/src/lib/env.ts` and update the corresponding examples without credentials.
+- Treat changes to these boundaries as explicit project decisions. Record agreed exceptions and their reasons in **Project facts → Special rules** so later agents can follow them.
+
+### Check for reuse before implementing
+
+Before writing code, search across each side you touch (`client/` or `server/`) for the closest behavior, including features outside the directory you are editing. Follow imports and callers to find where that behavior is implemented and how it is used. Reuse or extend the component, hook, service, or helper that already owns the behavior when it fits. If nothing fits, follow the established pattern for the most similar behavior.
+
+Shared behavior should have one owner so a change can be made once and reach every caller. This keeps the application consistent and maintainable as it grows.
+
+Extract shared code when it has real callers that should change together. Keep code separate when the similarity is superficial, the callers need to evolve independently, or sharing would make them harder to understand. In your handoff, briefly name what you reused or explain why new code was needed.
 
 ## MUST FOLLOW — comment important code
 
@@ -21,15 +37,6 @@ Every implementation change MUST include a human-readability pass. Add or update
 - **Talks to:** TODO
 - **Special rules:** none
 <!-- project-facts:end -->
-
-## Architecture and sources of truth
-
-- `client/` is a Next.js App Router application; `server/` is a Fastify API backed by Prisma/MySQL and Redis. They deploy independently.
-- The server owns authorization, business rules, and security validation. Client validation exists for UX and is never a trust boundary.
-- `server/prisma/schema.prisma` is the database-schema source of truth. Use Prisma migrations for schema changes.
-- `server/src/config/env.ts` and `client/src/lib/env.ts` define valid environment variables. Keep the corresponding `.env.example` files synchronized without real credentials.
-- Shared route/API constants, response helpers, and security middleware are canonical; extend them instead of creating competing shapes or duplicate policy.
-- Client font preset tokens are declared on `:root`. Apply every referenced `next/font` variable class to `<html>`, never only to `<body>`, so the root-scoped Tailwind tokens can resolve it.
 
 ## Naming
 

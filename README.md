@@ -251,17 +251,32 @@ server replica each runs them too, which is safe.
 
 ## Adding a module later
 
-Modules add a feature to an existing project. Today there is one:
+Modules add a feature to an existing project. The creation wizard asks about
+email verification, performance metrics, and error and warning tracking independently:
 
 ```bash
 cd my-app                                 # the folder that holds server/ and client/
 npx create-tigra add email-verification
+npx create-tigra add metrics
+npx create-tigra add diagnostics
 ```
 
-It adds the verification routes (`POST /auth/send-verification`, `POST /auth/verify-account`), their integration
+The email verification module adds the routes (`POST /auth/send-verification`, `POST /auth/verify-account`), their integration
 tests, the client's `useVerifyAccount` / `useSendVerification` hooks and service, and sets `REQUIRE_USER_VERIFICATION=true` in `server/.env`.
 Then set `RESEND_API_KEY` in `server/.env` and restart the server. Answering "yes" to the email question when you
 create a project does the same. Run it on projects made with 4.x: it copies tests that use the 4.x test helpers.
+
+The metrics module collects request and operation timings, Node runtime
+measurements, and browser Web Vitals into five-minute MySQL buckets. Apply the
+added Prisma migration and regenerate the Prisma client before starting the
+server. The generated `server/docs/performance.md` explains the admin API,
+sampling, and how to extend coverage when adding features.
+
+The diagnostics module groups unexpected server errors and actionable warnings
+with safe messages and source frames. Apply the additive Prisma migration and
+regenerate the client before starting the server. The generated
+`server/docs/diagnostics.md` gives agents copyable commands for the read-only
+MySQL view and the admin API. Diagnostic history has no automatic expiry.
 
 ## Documentation
 
