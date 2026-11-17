@@ -2,6 +2,7 @@ import type { FastifyReply } from 'fastify';
 import { env } from '@config/env.js';
 import { parseDurationMs } from '@libs/duration.js';
 import { logger } from '@libs/logger.js';
+import { preventPrivateCaching } from '@libs/private-cache.js';
 
 const isProduction = env.NODE_ENV === 'production';
 
@@ -71,14 +72,27 @@ const REFRESH_TOKEN_PATH = '/api/v1/auth';
  * Older versions of this template scoped the token cookies to COOKIE_DOMAIN.
  * Browsers that still hold those would send two access_token cookies after an
  * upgrade (the old domain-wide one can win and break auth), so whenever we set
- * or clear tokens we also expire any domain-wide copies. No-op without
- * COOKIE_DOMAIN. Safe to keep: expiring a cookie that doesn't exist is harmless.
+ * or clear tokens we also expire domain-wide copies on scopes that the API host
+ * can serve. Configured previous domains cover changes to COOKIE_DOMAIN.
  */
 function expireLegacyDomainTokenCookies(reply: FastifyReply): void {
-  if (!sessionIndicatorDomain) return;
-  const legacy = { httpOnly: true, secure: isProduction, sameSite: TOKEN_SAME_SITE, domain: sessionIndicatorDomain };
-  reply.clearCookie('access_token', { ...legacy, path: ACCESS_TOKEN_PATH });
-  reply.clearCookie('refresh_token', { ...legacy, path: REFRESH_TOKEN_PATH });
+  const host = reply.request.hostname.toLowerCase();
+  const current = sessionIndicatorDomain?.toLowerCase().replace(/^\./, '');
+  const domains = [...(sessionIndicatorDomain ? [sessionIndicatorDomain] : []), ...env.COOKIE_LEGACY_DOMAINS];
+  const seen = new Set<string>();
+  for (const domain of domains) {
+    const normalized = domain.toLowerCase().replace(/^\./, '');
+    if (seen.has(normalized) || (host !== normalized && !host.endsWith('.' + normalized))) continue;
+    seen.add(normalized);
+    const legacy = { httpOnly: true, secure: isProduction, sameSite: TOKEN_SAME_SITE, domain };
+    reply.clearCookie('access_token', { ...legacy, path: ACCESS_TOKEN_PATH });
+    reply.clearCookie('refresh_token', { ...legacy, path: REFRESH_TOKEN_PATH });
+    if (normalized !== current) clearSessionMarker(reply, domain);
+  }
+}
+
+function clearSessionMarker(reply: FastifyReply, domain?: string): void {
+  reply.clearCookie('auth_session', { secure: isProduction, sameSite: SESSION_SAME_SITE, domain, path: '/' });
 }
 
 export function setAuthCookies(
@@ -86,6 +100,7 @@ export function setAuthCookies(
   accessToken: string,
   refreshToken: string,
 ): void {
+  preventPrivateCaching(reply);
   warnIfPlainHttp(reply);
   expireLegacyDomainTokenCookies(reply);
 
@@ -107,6 +122,7 @@ export function setAuthCookies(
 
   // Non-sensitive session indicator visible to the Next.js proxy and client JS.
   // Lets the proxy distinguish "never logged in" from "access token expired but session alive."
+  if (sessionIndicatorDomain) clearSessionMarker(reply);
   reply.setCookie('auth_session', '1', {
     httpOnly: false,
     secure: isProduction,
@@ -118,6 +134,7 @@ export function setAuthCookies(
 }
 
 export function clearAuthCookies(reply: FastifyReply): void {
+  preventPrivateCaching(reply);
   expireLegacyDomainTokenCookies(reply);
 
   reply.clearCookie('access_token', {
@@ -134,11 +151,6 @@ export function clearAuthCookies(reply: FastifyReply): void {
     path: REFRESH_TOKEN_PATH,
   });
 
-  reply.clearCookie('auth_session', {
-    httpOnly: false,
-    secure: isProduction,
-    sameSite: SESSION_SAME_SITE,
-    domain: sessionIndicatorDomain,
-    path: '/',
-  });
+  clearSessionMarker(reply);
+  if (sessionIndicatorDomain) clearSessionMarker(reply, sessionIndicatorDomain);
 }

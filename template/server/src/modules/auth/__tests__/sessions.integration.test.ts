@@ -51,7 +51,7 @@ const accessOnly = (jar: CookieJar): string => `access_token=${jar.get('access_t
 async function resetTokenFor(email: string): Promise<string> {
   const r = await call(app, 'POST', '/auth/forgot-password', { payload: { email } });
   expect(r.status).toBe(200);
-  return tokenOf(mail.to(email).filter((e) => /reset-password/.test(e.link ?? '')).at(-1)?.link ?? null);
+  return tokenOf((await mail.waitFor(email, (e) => /reset-password/.test(e.link ?? ''))).at(-1)?.link ?? null);
 }
 
 describe('tokens are stored as fingerprints', () => {

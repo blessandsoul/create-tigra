@@ -31,7 +31,8 @@ export const FILE_UPLOAD_CONSTANTS = {
  * is free) can send that to the avatar upload. Proven live: 300 fields of 1 MB
  * grew the server by 429 MB. These caps bound it to about 2 MB:
  * - more fields or parts than allowed: 413 MULTIPART_LIMIT (libs/error-handler.ts);
- * - a field longer than fieldSize is truncated, never buffered whole.
+ * - a field longer than fieldSize is truncated, never buffered whole. The
+ *   avatar handler rejects a truncated field before publishing an image.
  * Raise them only for a route that really sends many or large fields.
  */
 export const MULTIPART_LIMITS = {

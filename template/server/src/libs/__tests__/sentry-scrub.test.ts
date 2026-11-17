@@ -36,8 +36,8 @@ describe('scrubSentryEvent', () => {
     expect(serialized).not.toContain('token=abc');
     // Useful, non-secret context survives
     expect(scrubbed.request?.method).toBe('POST');
-    expect(scrubbed.request?.url).toBe('https://api.example.test/api/v1/auth/reset-password');
-    expect(scrubbed.request?.headers?.['user-agent']).toBe('vitest');
+    expect(scrubbed.request?.url).toBe('https://api.example.test');
+    expect(scrubbed.request?.headers).toEqual({});
   });
 
   it('strips tokens from the Referer header, trace data, span attributes and the transaction name', () => {
@@ -72,11 +72,27 @@ describe('scrubSentryEvent', () => {
     for (const secret of ['txn-secret', 'referer-secret', 'trace-secret', 'trace-ref-secret', 'trace-query-secret', 'span-secret']) {
       expect(serialized).not.toContain(secret);
     }
-    expect(serialized).toContain('https://app.example.test/reset-password');
+    expect(serialized).toContain('https://app.example.test');
   });
 
-  it('leaves an event without request data untouched', () => {
-    const event: Event = { message: 'boom' };
-    expect(scrubSentryEvent(event)).toEqual({ message: 'boom' });
+  it('preserves event severity without forwarding a free-form message', () => {
+    const event: Event = { message: 'boom', level: 'error' };
+    expect(scrubSentryEvent(event)).toEqual({ level: 'error' });
+  });
+
+  it('keeps error structure and discards free-form private values', () => {
+    const secret = 'fixture-private-diagnostic-data';
+    const event: Event = {
+      request: { url: `https://api.example.test/files/${secret}`, headers: { 'X-Custom-Credential': secret } },
+      transaction: `GET /files/${secret}`,
+      extra: { result: { password: secret } },
+      user: { email: secret },
+      exception: { values: [{ type: 'TypeError', value: secret }] },
+      breadcrumbs: [{ category: 'console', message: secret, data: { payload: { token: secret } } }],
+      spans: [{ trace_id: 'trace', span_id: 'span', start_timestamp: 1, description: secret, data: { 'db.statement': secret } }],
+    };
+    expect(JSON.stringify(scrubSentryEvent(event))).not.toContain(secret);
+    expect(event.exception?.values?.[0]).toMatchObject({ type: 'TypeError' });
+    expect(event.spans?.[0]).toMatchObject({ trace_id: 'trace', span_id: 'span' });
   });
 });

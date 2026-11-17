@@ -121,6 +121,7 @@ class FilesController {
 
     // Guard 1: owner-scoped path, derived from the authenticated user id only.
     const filePath = fileStorageService.getPrivateFilePath(userId, filename);
+    if (!filePath) throw new NotFoundError('File not found', 'FILE_NOT_FOUND');
 
     // Guard 3: path containment. The resolved absolute path must remain inside
     // the user's resolved private directory.
@@ -151,8 +152,7 @@ class FilesController {
 
     reply.header('Accept-Ranges', 'bytes');
     reply.header('Content-Type', contentType);
-    // Private files must never be cached by shared/proxy caches.
-    reply.header('Cache-Control', 'private');
+    // The authentication hook applies no-store to full and partial responses.
 
     const range = parseRange(request.headers.range, size);
 

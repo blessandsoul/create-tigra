@@ -3,6 +3,22 @@
 A generated project never changes after it is created: these notes say what new projects get. To bring an older
 project along, port the changes you need; the guides in [docs/](docs/) cover the ones that need care.
 
+## 5.0.0 (2026-11-17)
+
+### Compatibility
+
+- The email-verification installer requires the new account transaction, mail queue, and client session code. Follow the [upgrade guide](docs/account-ban-vs-email-verification.md) before adding it to a 4.x project.
+- The [server deployment guide](template/server/docs/deployment.md) describes the forward migrations and coordinated rollout for existing projects adopting session rotation, avatar cleanup, and account purge changes.
+- Generated list endpoints cap page numbers at 1,000 and page sizes at 100. The admin and auth endpoints also enforce current account and session state during writes.
+
+### Changes
+
+- Queue password recovery and verification email in Redis. Make link issuance and redemption consistent across replicas, and commit credential revocation with account changes.
+- Protect the last eligible admin, keep ordinary rate limits in place, and exempt authorized admin routes from quota counters and strikes.
+- Keep browser sessions in sync across tabs and account switches. Prevent caching of authenticated responses and make avatar replacement and deletion visible on subsequent requests.
+- Make scaffolding and optional module installation recoverable and keep local environment and build files out of the npm package. Test all eight combinations of email verification, metrics, and diagnostics in scaffold CI.
+- Tighten outbound HTTP safeguards, health probes, and log redaction. Bound diagnostics queries and keep referrer and cookie data out of Web Vitals submissions.
+
 ## 4.1.0 (2026-11-10)
 
 - Add optional performance metrics for Fastify requests, Node runtime health, named operations, and Next.js Web Vitals. The module stores five-minute aggregates in MySQL and provides a read-only admin API.

@@ -11,8 +11,7 @@ import { purgeDeletedAccounts, startCleanupDeletedAccountsJob } from '../cleanup
 // database and is retried by the next run.
 
 vi.mock('@libs/prisma.js', () => ({
-  prisma: { user: { findMany: vi.fn(), delete: vi.fn() } },
-  isPrismaNotFound: (e: unknown): boolean => (e as { code?: string })?.code === 'P2025',
+  prisma: { user: { findMany: vi.fn(), delete: vi.fn(), updateMany: vi.fn() }, $transaction: vi.fn() },
 }));
 vi.mock('@libs/storage/file-storage.service.js', () => ({
   fileStorageService: { deleteUserMedia: vi.fn() },
@@ -22,8 +21,13 @@ vi.mock('@libs/logger.js', () => ({
 }));
 
 describe('purgeDeletedAccounts', () => {
+  const lock = vi.fn();
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
+    vi.mocked(prisma.user.updateMany).mockResolvedValue({ count: 1 });
+    lock.mockResolvedValue([{ id: 'selected' }]);
+    vi.mocked(prisma.$transaction).mockImplementation((async (work: (tx: unknown) => Promise<unknown>) =>
+      work({ user: { delete: prisma.user.delete }, $queryRaw: lock })) as never);
   });
 
   it('only selects accounts soft-deleted more than 30 days ago', async () => {
@@ -33,10 +37,21 @@ describe('purgeDeletedAccounts', () => {
     const result = await purgeDeletedAccounts(now);
 
     const where = vi.mocked(prisma.user.findMany).mock.calls[0][0]?.where as {
-      deletedAt: { not: null; lt: Date };
+      OR: [{ deletedAt: { lt: Date } }];
     };
-    expect(where.deletedAt.lt.toISOString()).toBe('2026-03-01T12:00:00.000Z');
+    expect(where.OR[0].deletedAt.lt.toISOString()).toBe('2026-03-01T12:00:00.000Z');
     expect(result).toEqual({ found: 0, purged: 0, failed: 0 });
+  });
+
+  it('does not touch media when a selected account is no longer pending purge', async () => {
+    vi.mocked(prisma.user.findMany).mockResolvedValue([{ id: 'restored' }] as never);
+    vi.mocked(prisma.user.updateMany).mockResolvedValue({ count: 0 });
+    lock.mockResolvedValue([]);
+
+    const result = await purgeDeletedAccounts();
+
+    expect(fileStorageService.deleteUserMedia).not.toHaveBeenCalled();
+    expect(result).toEqual({ found: 1, purged: 0, failed: 0 });
   });
 
   it('keeps going when one account fails and reports the counts', async () => {
@@ -50,14 +65,16 @@ describe('purgeDeletedAccounts', () => {
     expect(prisma.user.delete).toHaveBeenCalledTimes(3);
   });
 
-  it('removes the files before the row', async () => {
+  it('claims the account before files and removes the files before the row', async () => {
     vi.mocked(prisma.user.findMany).mockResolvedValue([{ id: 'a' }] as never);
     vi.mocked(prisma.user.delete).mockResolvedValue({} as never);
 
     await purgeDeletedAccounts();
 
     const filesAt = vi.mocked(fileStorageService.deleteUserMedia).mock.invocationCallOrder[0];
+    const claimAt = vi.mocked(prisma.user.updateMany).mock.invocationCallOrder[0];
     const rowAt = vi.mocked(prisma.user.delete).mock.invocationCallOrder[0];
+    expect(claimAt).toBeLessThan(filesAt);
     expect(filesAt).toBeLessThan(rowAt);
   });
 
@@ -73,12 +90,12 @@ describe('purgeDeletedAccounts', () => {
     expect(prisma.user.delete).not.toHaveBeenCalledWith({ where: { id: 'a' } });
   });
 
-  it('an account another process purged a moment ago counts as purged, without an error log', async () => {
+  it('leaves a row owned by another worker alone without an error log', async () => {
     vi.mocked(prisma.user.findMany).mockResolvedValue([{ id: 'z' }] as never);
     vi.mocked(fileStorageService.deleteUserMedia).mockResolvedValue(undefined);
-    vi.mocked(prisma.user.delete).mockRejectedValue(Object.assign(new Error('not found'), { code: 'P2025' }));
+    lock.mockResolvedValue([]);
 
-    await expect(purgeDeletedAccounts()).resolves.toEqual({ found: 1, purged: 1, failed: 0 });
+    await expect(purgeDeletedAccounts()).resolves.toEqual({ found: 1, purged: 0, failed: 0 });
     expect(logger.error).not.toHaveBeenCalled();
   });
 

@@ -165,7 +165,7 @@ export const RATE_LIMITS = {
   // Files — auth-gated private file streaming
   FILES_GET: routeLimit('FILES_GET', 100, '1m'),
 
-  // Admin routes
+  // Admin routes use this quota until the request is authorized as staff.
   ADMIN_DEFAULT: routeLimit('ADMIN_DEFAULT', 30, '1m'),
 } as const;
 

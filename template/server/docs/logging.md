@@ -14,9 +14,8 @@ GET    /api/v1/auth/me 200 OK (12ms) [ip=203.0.113.7 reqId=<uuid>]
 
 Format: `METHOD  PATH  STATUS STATUS_MESSAGE  (DURATION) [ip=CLIENT_IP reqId=REQUEST_ID]`
 
-`PATH` is the URL without its query string or fragment: queries carry search terms and email
-addresses (`/admin/users?search=jane@example.com`), and links from emails carry tokens, so no
-request log keeps them. Route params (ids) stay.
+`PATH` is the registered route template, such as `/api/v1/admin/users/:userId`. Requests without
+a route use `(unmatched)`. Query strings and submitted path segments stay out of request logs.
 
 In production (JSON logs) the same parts are also separate fields on the line, so log search can
 filter on them instead of parsing `msg`:
@@ -88,9 +87,9 @@ The public answer never says which check failed. Admins get the full report at
 uptime, `checkedAt`, `version` (from `package.json`) and `commit` (the first 12 characters of
 `SOURCE_COMMIT` when the environment provides it, otherwise `null`).
 
-The database and Redis are checked at most once per 5 s; every probe in between gets the same
-answer (`checkedAt` says when it was taken). A failing check logs the error at `error`
-(database) or `warn` (Redis).
+The database and Redis each share a five-second cache and a single pending operation. A probe
+reports a stalled dependency after one second. Further probes share that result until the pending
+operation completes. Readiness consults MySQL, and liveness answers immediately.
 
 ## Secrets never reach the logs
 
@@ -103,8 +102,10 @@ keys     password  newPassword  currentPassword  passwordHash  token  accessToke
 headers  authorization  cookie  set-cookie  proxy-authorization  x-api-key  x-origin-verify
 ```
 
-Request lines never contain the query string, outbound request logs show URLs without keys or `user:password@`,
-and email addresses in email logs are masked. Logging a secret under another name is still on you: name it plainly.
+Error records keep the exception type and a short machine code when present. Unexpected request errors also
+keep the route and request ID. Sentry keeps correlation and stack locations while removing free-form error
+messages and reducing raw URLs to their origins. Outbound request logs redact URL credentials and query
+strings, and email logs mask recipient addresses.
 
 ## Configuration
 

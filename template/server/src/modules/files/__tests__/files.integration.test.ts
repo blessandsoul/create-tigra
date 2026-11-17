@@ -78,6 +78,7 @@ beforeAll(async () => {
   const publicAvatarDir = path.join(integrationServices.uploadPublicDir, 'users', userId, 'avatar');
   await fs.mkdir(publicAvatarDir, { recursive: true });
   await fs.writeFile(path.join(publicAvatarDir, 'x.webp'), Buffer.from('PUBLIC-AVATAR-BYTES'));
+  await fs.writeFile(path.join(integrationServices.uploadPublicDir, 'public-note.txt'), 'public fixture');
 
   // PRIVATE file (auth-gated route only).
   const privateUserDir = path.join(integrationServices.uploadPrivateDir, 'users', userId);
@@ -98,6 +99,21 @@ describe('files two-tier uploads (real containers)', () => {
     const res = await app.inject({ method: 'GET', url: `/uploads/users/${userId}/avatar/x.webp` });
     expect(res.statusCode).toBe(200);
     expect(res.body).toContain('PUBLIC-AVATAR-BYTES');
+    expect(res.headers['cache-control']).toBe('no-store');
+  });
+
+  it('uses no-store on avatar HEAD and range responses', async () => {
+    const url = `/uploads/users/${userId}/avatar/x.webp`;
+    const head = await app.inject({ method: 'HEAD', url });
+    const range = await app.inject({ method: 'GET', url, headers: { range: 'bytes=0-3' } });
+    expect([head.statusCode, range.statusCode]).toEqual([200, 206]);
+    expect([head.headers['cache-control'], range.headers['cache-control']]).toEqual(['no-store', 'no-store']);
+  });
+
+  it('keeps immutable caching for other public files', async () => {
+    const res = await app.inject({ method: 'GET', url: '/uploads/public-note.txt' });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['cache-control']).toBe('public, max-age=31536000, immutable');
   });
 
   it('EXPOSURE CLOSED: a PRIVATE-tier file is NOT reachable via /uploads/... (404)', async () => {
@@ -129,7 +145,7 @@ describe('files two-tier uploads (real containers)', () => {
     expect(res.statusCode).toBe(200);
     expect(res.body).toBe(PRIVATE_BODY);
     expect(res.headers['accept-ranges']).toBe('bytes');
-    expect(res.headers['cache-control']).toBe('private');
+    expect(res.headers['cache-control']).toBe('private, no-store');
     expect(res.headers['content-type']).toContain('text/plain');
   });
 
@@ -141,9 +157,21 @@ describe('files two-tier uploads (real containers)', () => {
       headers: { range: 'bytes=0-3' },
     });
     expect(res.statusCode).toBe(206);
+    expect(res.headers['cache-control']).toBe('private, no-store');
     expect(res.headers['content-range']).toBe(`bytes 0-3/${PRIVATE_BODY.length}`);
     expect(res.headers['content-length']).toBe('4');
     expect(res.body).toBe(PRIVATE_BODY.slice(0, 4));
+  });
+
+  it('returns FILE_NOT_FOUND when a missing filename cannot be normalized', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: `/api/v1/files/${encodeURIComponent('未命名')}`,
+      cookies: { access_token: accessCookie },
+    });
+    expect(res.statusCode).toBe(404);
+    expect(res.json().error.code).toBe('FILE_NOT_FOUND');
+    expect(res.headers['content-range']).toBeUndefined();
   });
 
   it('PRIVATE route traversal attempt → 404 (no existence leak, not 403)', async () => {

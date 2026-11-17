@@ -147,6 +147,14 @@ const envSchema = z.object({
   // Applies only to the non-secret auth_session cookie; the token cookies are
   // always host-only on the API (see src/libs/cookies.ts).
   COOKIE_DOMAIN: optionalEnv(z.string().optional()),
+  COOKIE_LEGACY_DOMAINS: optionalEnv(z.string().optional())
+    .transform(value => [...new Set((value ?? '').split(',').map(domain =>
+      domain.trim().toLowerCase().replace(/^\./, ''),
+    ).filter(Boolean))])
+    .refine(domains => domains.every(domain =>
+      domain.length <= 253 && /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(domain)
+      && !/^\d+(?:\.\d+)+$/.test(domain),
+    ), 'Expected a comma-separated list of cookie domain names'),
 
   // --- Account Activation ---
   // When true, new users start with emailVerifiedAt = null and cannot sign in

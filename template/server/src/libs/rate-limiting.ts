@@ -16,6 +16,7 @@ import rateLimit from '@fastify/rate-limit';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Redis } from 'ioredis';
 import { DEFAULT_LIMIT, RATE_LIMIT_ENABLED } from '@config/rate-limit.config.js';
+import { isAuthorizedAdminRequest } from '@libs/auth.js';
 import { getClientIp } from '@libs/client-ip.js';
 import { isAuthPath } from '@libs/auth-path.js';
 import { recordRateLimitViolation } from '@libs/ip-block.js';
@@ -66,6 +67,9 @@ export async function registerRateLimiting(app: FastifyInstance, options: RateLi
     timeWindow: DEFAULT_LIMIT.timeWindow,
     ...(options.redis ? { redis: options.redis, nameSpace: 'rl:' } : {}),
     skipOnError: true,
+    // Only routes in the authenticated admin scope can set this decision. The
+    // allowlist skips both the quota and its onExceeded strike for those requests.
+    allowList: isAuthorizedAdminRequest,
     // Key on the verified visitor address (one counter per real visitor, and never an
     // address the visitor wrote itself) — see src/libs/client-ip.ts.
     keyGenerator: (request: FastifyRequest) => getClientIp(request),

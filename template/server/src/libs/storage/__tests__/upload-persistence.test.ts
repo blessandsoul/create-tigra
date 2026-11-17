@@ -4,10 +4,23 @@
  * production, only inside a Docker container, and only when the folder is on
  * the container's own disk (same device as "/") rather than a mounted volume.
  */
-import { describe, expect, it } from 'vitest';
-import { type DiskProbe, uploadDirsOnContainerDisk } from '../file-storage.service.js';
+import fs from 'fs/promises';
+import { describe, expect, it, vi } from 'vitest';
+import { type DiskProbe, fileStorageService, uploadDirsOnContainerDisk } from '../file-storage.service.js';
 
 const DIRS = ['/app/uploads/public', '/app/uploads/private'];
+
+it('reports a storage error to the purge worker instead of treating the directory as absent', async () => {
+  const denied = Object.assign(new Error('cannot access media'), { code: 'EACCES' });
+  const stat = vi.spyOn(fs, 'stat').mockRejectedValue(denied);
+  const remove = vi.spyOn(fs, 'rm').mockRejectedValue(denied);
+  try {
+    await expect(fileStorageService.deleteUserMedia('a-local-fixture')).rejects.toMatchObject({ code: 'FILE_DELETE_FAILED' });
+  } finally {
+    stat.mockRestore();
+    remove.mockRestore();
+  }
+});
 
 /** A fake disk: "/" is device 1; `mounted` folders live on device 2. */
 function disk({ container = true, mounted = [] as string[], broken = [] as string[] } = {}): DiskProbe {

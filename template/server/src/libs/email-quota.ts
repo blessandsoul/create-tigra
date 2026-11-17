@@ -19,7 +19,7 @@
  * Rules that keep it from leaking which accounts exist:
  * - Call it BEFORE looking the user up, so unknown addresses are counted exactly
  *   like real ones and the 429 says nothing about the account.
- * - The counter key is a SHA-256 of the address, so Redis never stores raw emails.
+ * - The counter key is a SHA-256 of the address, so quota keys hold no raw emails.
  *
  * Redis down → the email is allowed (fail open), like the other limiters.
  */
@@ -39,6 +39,15 @@ const EMAIL_QUOTA_PREFIX: Record<EmailQuotaBucket, string> = {
 
 export function emailQuotaKey(email: string, bucket: EmailQuotaBucket = 'public'): string {
   return EMAIL_QUOTA_PREFIX[bucket] + createHash('sha256').update(email.trim().toLowerCase()).digest('hex');
+}
+
+export function emailQuotaExceeded(ttlMs: number): TooManyRequestsError {
+  const seconds = Math.max(1, Math.ceil(ttlMs / 1000));
+  return new TooManyRequestsError(
+    `Too many emails were sent to this address. Try again in ${describeWait(seconds)}.`,
+    'EMAIL_RATE_LIMITED',
+    seconds,
+  );
 }
 
 /**
@@ -65,10 +74,5 @@ export async function consumeEmailQuota(email: string, bucket: EmailQuotaBucket 
     logger.warn('[EMAIL-QUOTA] Redis unavailable, sending without the per-address cap');
     return;
   }
-  const seconds = Math.max(1, Math.ceil(ttlMs / 1000));
-  throw new TooManyRequestsError(
-    `Too many emails were sent to this address. Try again in ${describeWait(seconds)}.`,
-    'EMAIL_RATE_LIMITED',
-    seconds,
-  );
+  throw emailQuotaExceeded(ttlMs);
 }

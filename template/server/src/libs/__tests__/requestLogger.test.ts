@@ -93,7 +93,7 @@ describe('the query never reaches a request log', () => {
 
 describe('logRequestLine', () => {
   const request = (url: string): FastifyRequest =>
-    ({ method: 'GET', url, id: 'req-9', startTime: Date.now() - 5 }) as unknown as FastifyRequest;
+    ({ method: 'GET', url, routeOptions: { url: requestPath(url) }, id: 'req-9', startTime: Date.now() - 5 }) as unknown as FastifyRequest;
   const reply = (statusCode: number): FastifyReply =>
     ({ statusCode, raw: { statusMessage: 'Status' } }) as unknown as FastifyReply;
 
@@ -122,5 +122,13 @@ describe('logRequestLine', () => {
   it('development: the one line only, no field object (pino-pretty would print each field)', () => {
     logRequestLine(request('/api/v1/auth/me?x=1'), reply(200), { color: false, fields: false });
     expect(vi.mocked(logger.info).mock.calls[0]).toEqual([expect.stringMatching(/^GET {4}\/api\/v1\/auth\/me 200 /)]);
+  });
+
+  it('logs a registered template without the submitted path segment', () => {
+    const matched = { ...request('/api/v1/users/fixture-private'), routeOptions: { url: '/api/v1/users/:id' } } as FastifyRequest;
+    logRequestLine(matched, reply(422), { color: false, fields: true });
+    const entry = vi.mocked(logger.warn).mock.calls[0];
+    expect(entry[0]).toMatchObject({ path: '/api/v1/users/:id' });
+    expect(JSON.stringify(entry)).not.toContain('fixture-private');
   });
 });

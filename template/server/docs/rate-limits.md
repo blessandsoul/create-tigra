@@ -30,11 +30,13 @@ Everything that slows down or stops a visitor, in one place. The limits themselv
 | `POST /users/avatar`, `POST /users/:userId/avatar` | 10 per minute | `USERS_UPLOAD_AVATAR` |
 | `DELETE /users/avatar`, `DELETE /users/:userId/avatar` | 30 per minute | `USERS_DELETE_AVATAR` |
 | `GET /files/:filename` | 100 per minute | `FILES_GET` |
-| every `/admin/*` route | 30 per minute | `ADMIN_DEFAULT` |
+| `/admin/*` requests without admin authorization | 30 per minute | `ADMIN_DEFAULT` |
 | **any other route** (including routes you add) | 200 per minute | `DEFAULT` |
 | unknown URLs (404s) | 200 per minute, one shared counter | `DEFAULT` |
 
 All paths are under `/api/v1`. Password change checks the current password, so it stays low: someone holding a stolen session cannot guess that password. An avatar upload decodes an image of up to 50 MP, which is real CPU work.
+
+The admin scope verifies the live session and current role before granting a quota exemption. Authorized admin requests skip the route quota and its IP-wide strikes. Admins use the same limits as other callers on ordinary routes. Active IP blocks still apply to admin traffic.
 
 **Never limited:**
 - `GET /api/v1/health`, `/api/v1/ready` and `/api/v1/live` (health probes come from infrastructure IPs);
@@ -55,7 +57,7 @@ At most **3 emails per hour to one address**, on two separate counters so a stra
 - **Not counted at all:** the single verification email sent at register. An address can register only once, so it cannot flood anyone, and strangers who used up the public counter cannot stop it.
 - Why the sign-in re-send is still capped: whoever registered an address knows its password and could otherwise flood that inbox by signing in again and again.
 - Both counters are charged **before** looking the account up, so unknown addresses count exactly like real ones and the answer reveals nothing.
-- Redis keys are a SHA-256 of the address; raw emails are never stored there.
+- Quota keys contain a SHA-256 fingerprint of the address. Recovery jobs retain the normalized address in the Redis stream until the worker finishes or discards the job. Never log stream contents.
 
 The IP limits alone cannot do this: someone with many IPs could flood one inbox and burn the sender's quota and reputation.
 
@@ -120,7 +122,7 @@ The app keeps serving, but while Redis is unreachable:
 - IP blocks are not enforced;
 - forgot-password, reset-password, send-verification and verify-account answer `503 SERVICE_UNAVAILABLE` ("Password reset is temporarily unavailable. Please try again in a few minutes."). Their tokens live in Redis, so they cannot work. The check runs before any account lookup, so the answer is the same for every address and reveals nothing (`src/libs/redis-required.ts`).
 
-`/api/v1/health` reports `degraded`; admins see that it is Redis at `/api/v1/admin/health`. Everything returns on its own when Redis is back; permanent blocks are re-loaded from the database on reconnect.
+`/api/v1/health` reports `degraded`. The admin health report identifies Redis. On reconnect, boot, and admin edits, the API queries MySQL and atomically replaces the shared permanent block cache. Roll all replicas onto the new writer to keep the revision check effective.
 
 A missing or unreachable `REDIS_URL` at boot is different from an outage: in production the server refuses to start without it, and also when it cannot reach Redis within 10 s of starting (a wrong host or password), because it would otherwise run with every protection above switched off while its health check still passes. On Coolify that failed start never becomes healthy, so a rolling deploy keeps the old container serving. Outside production it defaults to `redis://localhost:6379` and starts without Redis.
 
@@ -135,7 +137,7 @@ On a correct setup this never happens. The server logs `[CLIENT-IP] Cloudflare r
 ## Known limits (read before relying on these)
 
 - **Anyone can use up an address's public email counter.** Three anonymous forgot-password or send-verification requests in an hour use up that address's public counter. For the rest of the hour nobody gets a reset link through that address. A determined stranger can keep doing this every hour, keeping one person from resetting a password by email. Verification is **not** blocked: the register email is not capped, and signing in with the right password re-sends the link on its own counter. A user who knows their password is not affected.
-- **Whether an email has an account can be found out.** Sign-up answers `409 EMAIL_ALREADY_EXISTS` for an existing account (and for one deleted recently, while its email stays reserved), and forgot-password gives the same answer for every address but takes noticeably longer for a real account, because it sends the email before replying. This is accepted on purpose (most apps do the same, and hiding it would make sign-up confusing). Sign-in and the lockout still reveal nothing: unknown emails cost the same time and lock the same way.
+- **Sign-up discloses an existing registration.** It answers `409 EMAIL_ALREADY_EXISTS` for an existing account or a recently deleted account whose address is still reserved. Password recovery uses the same Redis admission path for all addresses. The worker looks up the account and delivers mail after admission.
 - **An unverified sign-up keeps its email.** With email verification on, someone can sign up with another person's address and never verify it. The real owner then gets `409 EMAIL_ALREADY_EXISTS` when signing up. They are not locked out: "forgot password" sends the reset link to their own inbox, and after resetting, signing in sends them the verification link. Accounts are never deleted automatically for staying unverified.
 - **Parallel sign-in attempts can get ahead of the lockout.** A burst of simultaneous failed sign-ins from one IP is checked before any of them is counted, so it can try more than 15 passwords. It is still capped by the login route limit (100 per 15 minutes per IP).
 - **`HEAD` requests count separately from `GET`.** Fastify adds a `HEAD` route for each `GET`, and it gets its own counter.

@@ -5,8 +5,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { prisma } from '@libs/prisma.js';
-import { sessionRepository } from '../session.repo.js';
-import { deleteRefreshTokensByUserId } from '../auth.repo.js';
+import { revokeAccountCredentials } from '@libs/account-mutation.js';
 
 vi.mock('@libs/prisma.js', () => ({
   prisma: { session: { deleteMany: vi.fn() }, refreshToken: { deleteMany: vi.fn() } },
@@ -20,20 +19,16 @@ beforeEach(() => {
 });
 
 describe('keeping one session', () => {
-  it('deleteOtherUserSessions deletes every session of the user but the kept one', async () => {
-    await expect(sessionRepository.deleteOtherUserSessions('u1', 's-keep')).resolves.toBe(2);
+  it('deletes the other sessions and also revokes legacy refresh records', async () => {
+    await expect(revokeAccountCredentials(prisma, 'u1', 's-keep')).resolves.toBe(2);
     expect(prisma.session.deleteMany).toHaveBeenCalledWith({ where: { userId: 'u1', id: { not: 's-keep' } } });
-  });
-
-  it("deleteRefreshTokensByUserId with exceptSessionId keeps that session's tokens and deletes session-less ones", async () => {
-    await deleteRefreshTokensByUserId('u1', { exceptSessionId: 's-keep' });
     expect(prisma.refreshToken.deleteMany).toHaveBeenCalledWith({
       where: { userId: 'u1', OR: [{ sessionId: null }, { sessionId: { not: 's-keep' } }] },
     });
   });
 
-  it('deleteRefreshTokensByUserId without options still deletes all of them', async () => {
-    await deleteRefreshTokensByUserId('u1');
+  it('revokes all sessions and refresh credentials when no session is retained', async () => {
+    await revokeAccountCredentials(prisma, 'u1');
     expect(prisma.refreshToken.deleteMany).toHaveBeenCalledWith({ where: { userId: 'u1' } });
   });
 });

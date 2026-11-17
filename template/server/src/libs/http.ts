@@ -13,8 +13,9 @@
  * - one error type for every failure, OutboundHttpError: unhandled it is the
  *   same generic 500 as before (code INTERNAL_ERROR, nothing upstream leaks),
  *   while the caller can read `kind` and `status` to handle "not found" or retry
- *   only timeouts.
+ *   only timeouts. Raw transport errors remain local to the interceptor.
  */
+import { Readable } from 'node:stream';
 import axios, {
   type AxiosError,
   type AxiosInstance,
@@ -39,20 +40,18 @@ export type OutboundFailureKind = 'http' | 'timeout' | 'network' | 'blocked' | '
 /**
  * Every outbound failure. Extends InternalError with the SAME code and message,
  * so an unhandled one answers the same generic 500 as before. `status` is the
- * upstream HTTP status when there was a response; `cause` keeps the original
- * error for the logs (pino logs only a cause's message and stack).
+ * upstream HTTP status when there was a response. Do not attach the original
+ * error: Axios keeps headers and payloads on it, and error serializers can
+ * follow even a non-enumerable cause.
  */
 export class OutboundHttpError extends InternalError {
   readonly kind: OutboundFailureKind;
   readonly status?: number;
 
-  constructor(kind: OutboundFailureKind, options: { status?: number; cause?: unknown } = {}) {
+  constructor(kind: OutboundFailureKind, options: { status?: number } = {}) {
     super('Outbound HTTP request failed');
     this.kind = kind;
     this.status = options.status;
-    if (options.cause !== undefined) {
-      Object.defineProperty(this, 'cause', { value: options.cause, enumerable: false });
-    }
   }
 }
 
@@ -70,9 +69,29 @@ function failureKind(error: AxiosError): OutboundFailureKind {
   if (wasBlocked(error)) return 'blocked';
   if (error.response) return 'http';
   if (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT') return 'timeout';
+  if (error.code === 'ERR_CANCELED' && error.config?.signal instanceof AbortSignal
+      && error.config.signal.reason?.name === 'TimeoutError') return 'timeout';
   if (typeof error.message === 'string' && error.message.includes('maxContentLength')) return 'too-large';
   if (typeof error.message === 'string' && error.message.includes('maxBodyLength')) return 'too-large';
   return 'network';
+}
+
+/** Axios can fail a streaming body after the request promise has resolved. */
+function safeResponseStream(source: Readable): Readable {
+  async function* readBody(): AsyncGenerator<Buffer> {
+    try {
+      yield* source;
+    } catch (error) {
+      const kind = isAxiosError(error) ? failureKind(error) : 'network';
+      throw new OutboundHttpError(kind);
+    }
+  }
+  const stream = Readable.from(readBody(), { objectMode: false });
+  // An aborted stream can fail before its caller starts reading. Preserve
+  // that failure for the iterator and release the source on early close.
+  source.on('error', () => {});
+  stream.once('close', () => source.destroy());
+  return stream;
 }
 
 /** URLs as they may be logged. */
@@ -108,7 +127,7 @@ export function createHttpClient(config: CreateAxiosDefaults = {}): AxiosInstanc
       // A guard registered after this interceptor (it runs first) refused the
       // request: keep its typed error, do not turn it into a setup failure.
       if (error instanceof OutboundHttpError) throw error;
-      logger.error({ err: error }, '[HTTP] Request setup failed');
+      logger.error('[HTTP] Request setup failed');
       throw new InternalError('Outbound HTTP request could not be constructed');
     },
   );
@@ -124,6 +143,9 @@ export function createHttpClient(config: CreateAxiosDefaults = {}): AxiosInstanc
         },
         '[HTTP] Outbound response',
       );
+      if (response.config.responseType === 'stream' && response.data instanceof Readable) {
+        response.data = safeResponseStream(response.data);
+      }
       return response;
     },
     (error: unknown): never => {
@@ -133,19 +155,21 @@ export function createHttpClient(config: CreateAxiosDefaults = {}): AxiosInstanc
         throw error;
       }
       if (isAxiosError(error)) {
+        const kind = failureKind(error);
+        const status = error.response?.status;
         logger.error(
           {
             method: error.config?.method?.toUpperCase(),
             url: safeUrl(error.config?.url),
-            status: error.response?.status,
-            message: error.message,
+            status,
+            kind,
           },
           '[HTTP] Outbound request failed',
         );
-        throw new OutboundHttpError(failureKind(error), { status: error.response?.status, cause: error });
+        throw new OutboundHttpError(kind, { status });
       }
-      logger.error({ err: error }, '[HTTP] Unexpected outbound error');
-      throw new OutboundHttpError('network', { cause: error });
+      logger.error('[HTTP] Unexpected outbound error');
+      throw new OutboundHttpError('network');
     },
   );
 

@@ -12,18 +12,21 @@
  *   is not public, and the socket then connects to exactly the addresses that
  *   were checked: a DNS answer cannot change between the check and the
  *   connection (DNS rebinding);
- * - redirects: at most 3, each hop checked the same way;
+ * - redirects: at most 3, each hop checked the same way. A different origin
+ *   receives no caller-supplied headers and only bodyless GET/HEAD requests;
  * - environment proxies are ignored (with a proxy the lookup would check the
  *   proxy, and the proxy would fetch the internal target for us);
- * - 10 s timeout, 10 MB body cap (createHttpClient).
+ * - a 10 s total deadline and a 10 MB body cap, which callers may lower.
  *
  * A refused request throws OutboundHttpError with kind 'blocked' (a generic 500
  * unless the caller handles it, e.g. as "this link is not allowed").
  */
 import dns, { type LookupAddress } from 'node:dns';
+import { Agent as HttpAgent } from 'node:http';
+import { Agent as HttpsAgent } from 'node:https';
 import { isIP } from 'node:net';
 import type { AxiosInstance, InternalAxiosRequestConfig } from 'axios';
-import { createHttpClient, OutboundHttpError, OUTBOUND_BLOCKED } from '@libs/http.js';
+import { createHttpClient, MAX_BODY_BYTES, OutboundHttpError, OUTBOUND_BLOCKED } from '@libs/http.js';
 import { isForbiddenOutboundIp } from '@libs/url-safety.js';
 
 const SAFE_TIMEOUT_MS = 10_000;
@@ -47,10 +50,14 @@ function literalIp(hostname: string): string | null {
 }
 
 /** Whether a target (protocol + hostname) may be connected to, before any DNS. */
-function isAllowedTarget(protocol: string, hostname: string, isForbidden: (ip: string) => boolean): boolean {
-  if (protocol !== 'http:' && protocol !== 'https:') return false;
-  const ip = literalIp(hostname);
+function isAllowedTarget(target: URL, isForbidden: (ip: string) => boolean): boolean {
+  if ((target.protocol !== 'http:' && target.protocol !== 'https:') || target.username || target.password) return false;
+  const ip = literalIp(target.hostname);
   return ip === null || !isForbidden(ip);
+}
+
+function boundedLimit(value: number | undefined, ceiling: number, minimum = 0): number {
+  return value !== undefined && Number.isSafeInteger(value) && value >= minimum ? Math.min(value, ceiling) : ceiling;
 }
 
 export interface SafeHttpOptions {
@@ -71,26 +78,59 @@ export function createSafeHttpClient({
     return answers;
   };
 
-  const client = createHttpClient({
-    timeout: SAFE_TIMEOUT_MS,
-    maxRedirects: MAX_REDIRECTS,
-    proxy: false,
-    lookup,
-    // Redirect hops: an IP literal skips the lookup, so check it (and the protocol) here.
-    beforeRedirect: (options) => {
-      if (!isAllowedTarget(String(options.protocol), String(options.hostname), isForbidden)) throw blocked();
-    },
-  });
+  // Explicit agents also avoid Node's opt-in proxy-aware global agents.
+  const httpAgent = new HttpAgent();
+  const httpsAgent = new HttpsAgent();
+  const client = createHttpClient({ timeout: SAFE_TIMEOUT_MS, maxRedirects: MAX_REDIRECTS });
 
   // First hop: refuse before anything is sent (an IP literal never reaches the lookup).
   client.interceptors.request.use((config: InternalAxiosRequestConfig): InternalAxiosRequestConfig => {
     let target: URL;
     try {
-      target = new URL(String(config.url), config.baseURL);
+      target = new URL(client.getUri(config));
     } catch {
       throw new OutboundHttpError('blocked');
     }
-    if (!isAllowedTarget(target.protocol, target.hostname, isForbidden)) throw new OutboundHttpError('blocked');
+    if (!isAllowedTarget(target, isForbidden)) throw new OutboundHttpError('blocked');
+
+    // The URL validated here is the one handed to the adapter. The transport
+    // and ceilings are policy, even when a caller changes Axios options.
+    config.url = target.href;
+    config.baseURL = undefined;
+    config.params = undefined;
+    config.adapter = 'http';
+    config.httpVersion = 1;
+    config.transport = undefined;
+    config.socketPath = undefined;
+    config.proxy = false;
+    config.httpAgent = httpAgent;
+    config.httpsAgent = httpsAgent;
+    config.lookup = lookup;
+    config.family = undefined;
+    config.headers.delete('Host');
+    config.maxRedirects = boundedLimit(config.maxRedirects, MAX_REDIRECTS);
+    config.maxBodyLength = boundedLimit(config.maxBodyLength, MAX_BODY_BYTES);
+    config.maxContentLength = boundedLimit(config.maxContentLength, MAX_BODY_BYTES);
+    config.timeout = boundedLimit(config.timeout, SAFE_TIMEOUT_MS, 1);
+
+    // Apply a wall-clock deadline as well as Axios's transport timeout. The
+    // signal starts before lookup and stays active across redirects and reads.
+    const deadline = AbortSignal.timeout(config.timeout);
+    config.signal = config.signal instanceof AbortSignal ? AbortSignal.any([config.signal, deadline]) : deadline;
+
+    let origin = target.origin;
+    const canRedirectAcrossOrigins = ['get', 'head'].includes(config.method?.toLowerCase() ?? 'get') && config.data == null;
+    config.beforeRedirect = (options): void => {
+      // IP literals bypass DNS, so reapply the destination policy at each hop.
+      const next = new URL(String(options.href));
+      if (!isAllowedTarget(next, isForbidden)) throw blocked();
+      if (next.origin !== origin) {
+        if (!canRedirectAcrossOrigins) throw blocked();
+        options.headers = {};
+        options.auth = undefined;
+      }
+      origin = next.origin;
+    };
     return config;
   });
 

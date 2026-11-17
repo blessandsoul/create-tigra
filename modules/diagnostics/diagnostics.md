@@ -24,6 +24,14 @@ Sort returned rows by `group_rank`. Use `severity=warning` for warnings. The
 view returns at most ten groups for each exact hour and severity. Use the
 admin API for custom intervals and for groups outside the hourly top ten.
 
+The shared toolkit's existing reader has schema-wide read access. For a
+diagnostics-only SQL principal, grant `SELECT` on `diagnostic_hourly_top`
+alone. Its fixed projection runs as the app's stable migration account. Use
+the bundled `modules/diagnostics/prisma/diagnostic-hourly-view.sql` as a new
+migration when retrofitting an installed diagnostics view. Keep the applied
+migration and run the new one with a schema-scoped account that will retain
+read access to `diagnostic_buckets`.
+
 ## Read with an existing admin session
 
 Use the project's existing admin session cookie jar. Do not print or copy the
@@ -41,6 +49,8 @@ and `nextCursor` for more results with the same filters. `from` is inclusive,
 `to` is exclusive, and both must identify five-minute boundaries with an
 explicit timezone. A range can span up to seven days. Counts can change if
 more batches arrive between requests. A valid empty range returns no groups.
+MySQL can cancel a read at 1.5 seconds. On `503 DIAGNOSTICS_QUERY_TIMEOUT`,
+retry with a narrower interval or a specific `groupId`.
 
 Read `label`, `code`, `message`, and the first entry in `frames`. Open that
 application-relative source file and inspect the function and line when known.

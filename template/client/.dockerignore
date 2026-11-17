@@ -11,11 +11,8 @@ out
 *.tsbuildinfo
 
 # Environment files (use Docker env vars instead)
-.env
-.env.local
-.env.*.local
-.env.development
-.env.test
+**/.env
+**/.env.*
 
 # Git
 .git

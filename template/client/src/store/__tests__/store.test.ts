@@ -25,6 +25,7 @@ describe('makeStore', () => {
       isAuthenticated: false,
       isInitializing: false,
       isLoggingOut: false,
+      logoutFailed: false,
     });
   });
 

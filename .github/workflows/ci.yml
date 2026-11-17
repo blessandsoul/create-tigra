@@ -59,7 +59,7 @@ jobs:
       - name: Build
         run: npm run build
 
-  # Generates all four combinations of the independently optional modules,
+  # Generates all eight combinations of the independently optional modules,
   # then runs the generated
   # project's own gate on it: install from its shipped lockfiles, typecheck,
   # lint, unit tests with coverage, build, integration tests against real
@@ -92,6 +92,14 @@ jobs:
             email: 'no'
             metrics: 'no'
             diagnostics: 'yes'
+          - variant: email-and-diagnostics
+            email: 'yes'
+            metrics: 'no'
+            diagnostics: 'yes'
+          - variant: metrics-and-diagnostics
+            email: 'no'
+            metrics: 'yes'
+            diagnostics: 'yes'
           - variant: all-modules
             email: 'yes'
             metrics: 'yes'
@@ -107,7 +115,7 @@ jobs:
         run: node bin/create-tigra.js --help
       - name: Verify optional module installers
         if: matrix.variant == 'plain'
-        run: node --test scripts/metrics-installer.test.mjs scripts/diagnostics-installer.test.mjs
+        run: node --test scripts/metrics-installer.test.mjs scripts/diagnostics-installer.test.mjs scripts/installer-safety.test.mjs
       - name: Assert npm package includes Codex guidance
         run: |
           npm pack --dry-run --json > "$RUNNER_TEMP/npm-pack.json"
@@ -126,6 +134,8 @@ jobs:
               "CHANGELOG.md",
               "template/client/AGENTS.md",
               "template/server/AGENTS.md",
+              "template/client/gitignore",
+              "template/server/gitignore",
               "template/.agents/skills/security-audit/SKILL.md",
               "template/.agents/skills/security-audit/LICENSE",
               "lib/patchers/metrics.patcher.js",
@@ -140,6 +150,12 @@ jobs:
             ];
             const missing = required.filter((path) => !files.has(path));
             if (missing.length > 0) throw new Error(`npm package is missing: ${missing.join(", ")}`);
+            const runtimeEnv = [...files].filter((path) => {
+              const parts = path.split("/");
+              return parts.some((part, index) => /^\.env(?:\.|$)/i.test(part) &&
+                !(index === parts.length - 1 && [".env.example", ".env.example.production"].includes(part)));
+            });
+            if (runtimeEnv.length > 0) throw new Error("npm package contains runtime environment or installer state files");
           '
       - name: Scaffold a smoke app non-interactively (${{ matrix.variant }})
         run: |

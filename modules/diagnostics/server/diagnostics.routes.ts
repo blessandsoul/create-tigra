@@ -10,8 +10,7 @@ export function registerAdminDiagnosticsRoute(app: FastifyInstance): void {
   app.get<{ Querystring: DiagnosticsQuery }>(DIAGNOSTICS_PATH, {
     schema: { querystring: diagnosticsQuerySchema },
     config: { rateLimit: RATE_LIMITS.ADMIN_DEFAULT },
-  }, async (request, reply) => {
-    reply.header('Cache-Control', 'no-store');
+  }, async (request) => {
     return successResponse('Diagnostic groups', await readDiagnosticGroups(request.query));
   });
 }

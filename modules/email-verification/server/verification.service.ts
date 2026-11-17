@@ -1,96 +1,56 @@
-import crypto from 'node:crypto';
+import { createHmac } from 'node:crypto';
+import type { FastifyInstance } from 'fastify';
+import type { User } from '@prisma/client';
 import { signAccessToken, generateRefreshToken, getRefreshTokenExpiresAt } from '@libs/auth.js';
-import { getRedis } from '@libs/redis.js';
 import { sendEmail } from '@libs/email.js';
 import { logger } from '@libs/logger.js';
 import { env } from '@config/env.js';
 import { ACCOUNT_DEACTIVATED } from '@libs/account-status.js';
-import { consumeEmailQuota, type EmailQuotaBucket } from '@libs/email-quota.js';
+import { runAccountMutation } from '@libs/account-mutation.js';
+import type { EmailQuotaBucket } from '@libs/email-quota.js';
 import { assertRedisReady } from '@libs/redis-required.js';
-import { hashToken } from '@libs/token-hash.js';
-import {
-  BadRequestError,
-  ForbiddenError,
-  NotFoundError,
-} from '@shared/errors/errors.js';
+import { BadRequestError, ForbiddenError, NotFoundError, ServiceUnavailableError } from '@shared/errors/errors.js';
+import { enqueueAuthMail, startAuthMailWorker } from './auth-mail-queue.js';
+import { authLinkStore } from './auth-link-store.js';
 import * as authRepo from './auth.repo.js';
 import { sessionRepository } from './session.repo.js';
-import { sanitizeUser } from './auth.service.js';
+import { sanitizeUser, type AuthResult } from './auth.service.js';
 
-import type { AuthResult } from './auth.service.js';
+const stream = 'email-verification:jobs';
+const verificationLinks = authLinkStore('verify:', 'verify-user:', 'verify-order:');
 
-const VERIFICATION_TTL = 3600; // 1 hour in seconds
-// Stored by fingerprint only (libs/token-hash.ts): `verify:<sha256>` -> userId,
-// `verify-user:<userId>` -> that sha256. The raw token exists only in the email.
-const VERIFICATION_PREFIX = 'verify:';
-const VERIFICATION_USER_PREFIX = 'verify-user:';
-
-/**
- * Send a verification email to a user.
- * Public endpoint — accepts email, silent return if user not found (prevents enumeration).
- * Also called internally by the register and login flows for auto-sending.
- *
- * Verification proves email ownership and nothing else: it sets
- * `emailVerifiedAt` and never touches `isActive` (the admin ban switch).
- */
-export async function sendVerification(
+/** Public callers only wait for admission, regardless of whether mail will be sent. */
+export function sendVerification(
   email: string,
   { quota = 'public' }: { quota?: EmailQuotaBucket | 'none' } = {},
 ): Promise<void> {
-  // Per-address email cap (libs/email-quota.ts), counted BEFORE the lookup so
-  // unknown, banned and already-verified addresses count the same and the 429
-  // reveals nothing. Which counter:
-  // - 'public' (default): the public resend endpoint, shared with forgot-password.
-  //   Over the cap it answers 429 EMAIL_RATE_LIMITED with the wait.
-  // - 'sign-in': the resend after a correct password; its own counter, so
-  //   strangers typing the address cannot use it up.
-  // - 'none': the one email sent at register (an address registers only once).
-  // Register and the sign-in resend call this fire-and-forget: over their cap
-  // the email is skipped and the caller logs it.
-  //
-  // Verification tokens live in Redis: without it, answer a clear 503 for every
-  // address (checked first, so it reveals nothing about the account).
-  assertRedisReady('Email verification');
-  if (quota !== 'none') {
-    await consumeEmailQuota(email, quota);
-  }
+  // Public resends share their address quota with recovery. Reserve the last
+  // 200 slots for first registration and callers who have proved a password.
+  return enqueueAuthMail(stream, email, quota, quota === 'public' ? 800 : 1_000, 'Email verification');
+}
 
+export function startEmailVerificationJob(app: FastifyInstance): void {
+  startAuthMailWorker(app, stream, 'email-verification', deliverVerification);
+}
+
+async function deliverVerification(id: string, email: string): Promise<void> {
   const user = await authRepo.findUserByEmail(email);
+  if (!user?.isActive || user.emailVerifiedAt) return;
 
-  // Silent return if user not found — prevents email enumeration (same pattern as forgotPassword)
-  if (!user) return;
+  // A retry must reuse the same link, body and provider key. Avoid embedding
+  // editable profile fields in the mail body because they can change mid-retry.
+  const token = createHmac('sha256', env.JWT_SECRET)
+    .update('tigra/email-verification/v1/' + id + '/' + user.id).digest('hex');
+  if (!await verificationLinks.issue(user.id, token, id)) return;
+  const deliveryKey = createHmac('sha256', env.JWT_SECRET)
+    .update('tigra/email-verification-delivery/v1/' + env.CLIENT_URL + '/' + id).digest('hex');
+  const verifyUrl = env.CLIENT_URL + '/verify-account?token=' + token;
 
-  // No token for a banned account: a verify link must never lift an admin ban
-  // (that is exactly how a banned user used to re-activate themselves). No
-  // token either when the email is already verified. Both stay silent so the
-  // response does not reveal the account's status.
-  if (!user.isActive || user.emailVerifiedAt) return;
-
-  const redis = getRedis();
-
-  // Invalidate any existing verification token for this user (the pointer holds its fingerprint)
-  const existingTokenHash = await redis.get(`${VERIFICATION_USER_PREFIX}${user.id}`);
-  if (existingTokenHash) {
-    await redis.del(`${VERIFICATION_PREFIX}${existingTokenHash}`);
-    await redis.del(`${VERIFICATION_USER_PREFIX}${user.id}`);
-  }
-
-  // Generate a secure token; only its fingerprint goes to Redis (1 hour TTL)
-  const token = crypto.randomBytes(32).toString('hex');
-  const tokenHash = hashToken(token);
-
-  await redis.set(`${VERIFICATION_PREFIX}${tokenHash}`, user.id, 'EX', VERIFICATION_TTL);
-  await redis.set(`${VERIFICATION_USER_PREFIX}${user.id}`, tokenHash, 'EX', VERIFICATION_TTL);
-
-  // Build verification URL and send email
-  const verifyUrl = `${env.CLIENT_URL}/verify-account?token=${token}`;
-  const safeName = user.firstName.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-
-  try {
-    await sendEmail({
-      to: user.email,
-      subject: 'Verify your account',
-      html: `
+  await sendEmail({
+    to: user.email,
+    subject: 'Verify your account',
+    idempotencyKey: 'email-verification/' + deliveryKey,
+    html: `
         <table width="100%" cellpadding="0" cellspacing="0" style="background-color: #f4f3ee; padding: 40px 20px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;">
           <tr>
             <td align="center">
@@ -100,7 +60,7 @@ export async function sendVerification(
                     <p style="margin: 0 0 20px; font-size: 12px; font-weight: 600; color: #c15f3c; text-transform: uppercase; letter-spacing: 1.5px;">Account Verification</p>
                     <h1 style="margin: 0 0 8px; font-size: 22px; font-weight: 600; color: #1a170f;">Verify your account</h1>
                     <p style="margin: 0 0 28px; font-size: 15px; color: #6b6560; line-height: 1.6;">
-                      Hi ${safeName}, please verify your email address to activate your account and get started.
+                      Hello, please verify your email address to activate your account and get started.
                     </p>
                     <a href="${verifyUrl}" style="display: inline-block; background-color: #1a170f; color: #ffffff; padding: 14px 32px; border-radius: 10px; text-decoration: none; font-size: 15px; font-weight: 600;">
                       Verify account &rarr;
@@ -124,14 +84,21 @@ export async function sendVerification(
             </td>
           </tr>
         </table>
-      `,
-    });
+    `,
+  });
+  logger.info({ userId: user.id }, '[AUTH] Verification email sent');
+}
 
-    logger.info({ userId: user.id }, '[AUTH] Verification email sent');
-  } catch (error) {
-    // Log but don't throw — prevents leaking email existence via 500 vs 200
-    logger.error({ userId: user.id, err: error }, '[AUTH] Failed to send verification email');
-  }
+type VerificationResult =
+  | { kind: 'invalid' | 'deleted' | 'inactive' | 'verified' }
+  | { kind: 'success'; user: User; sessionId: string };
+
+function verifyUnavailable(): ServiceUnavailableError {
+  return new ServiceUnavailableError('Email verification is temporarily unavailable. Please try again.');
+}
+
+function newLinkRequired(): ServiceUnavailableError {
+  return new ServiceUnavailableError('Verification did not complete. Please request a new verification link.', 'VERIFICATION_RETRY');
 }
 
 export async function verifyAccount(
@@ -139,72 +106,54 @@ export async function verifyAccount(
   deviceInfo?: string,
   ipAddress?: string,
 ): Promise<AuthResult> {
-  assertRedisReady('Email verification'); // the token is stored in Redis
-  const redis = getRedis();
+  assertRedisReady('Email verification');
+  const invalid = (): BadRequestError => new BadRequestError('Invalid or expired verification token', 'INVALID_VERIFICATION_TOKEN');
+  const userId = await verificationLinks.findOwner(token).catch(() => { throw verifyUnavailable(); });
+  if (!userId) throw invalid();
 
-  // Atomic get-and-delete to prevent token reuse via concurrent requests
-  // ioredis exposes GETDEL as getdel (all lowercase); getDel does not exist.
-  const userId = await redis.getdel(`${VERIFICATION_PREFIX}${hashToken(token)}`);
-  if (!userId) {
-    throw new BadRequestError('Invalid or expired verification token', 'INVALID_VERIFICATION_TOKEN');
-  }
-
-  const user = await authRepo.findUserById(userId);
-  if (!user) {
-    throw new NotFoundError('User not found', 'USER_NOT_FOUND');
-  }
-
-  // Clean up the reverse-lookup key (the token itself was consumed above)
-  await redis.del(`${VERIFICATION_USER_PREFIX}${userId}`);
-
-  // A token issued before a ban must not lift the ban or open a session.
-  if (!user.isActive) {
-    throw new ForbiddenError(
-      'This account has been deactivated. Contact support if you think this is a mistake.',
-      ACCOUNT_DEACTIVATED,
-    );
-  }
-
-  // Conditional write: only an active, not-yet-verified account is marked. If a
-  // ban lands between the read above and this write, the ban wins.
-  const verifiedAt = new Date();
-  const marked = await authRepo.markEmailVerified(userId, verifiedAt);
-  if (!marked) {
-    const current = await authRepo.findUserById(userId);
-    if (!current || !current.isActive) {
-      throw new ForbiddenError(
-        'This account has been deactivated. Contact support if you think this is a mistake.',
-        ACCOUNT_DEACTIVATED,
-      );
-    }
-    throw new BadRequestError('This email address is already verified', 'ALREADY_VERIFIED');
-  }
-
-  // Generate tokens and create session (same pattern as login)
-  // Session first: the access token carries its id (see authenticate()).
   const refreshToken = generateRefreshToken();
-  const refreshTokenExpiresAt = getRefreshTokenExpiresAt();
+  const expiresAt = getRefreshTokenExpiresAt();
+  let consumed = false;
+  let result: VerificationResult;
+  try {
+    result = await runAccountMutation<VerificationResult>(async tx => {
+      // The account row orders verification against ban, deletion and sign-in.
+      // A transaction retry may proceed only before the irreversible Redis step.
+      if (consumed) throw newLinkRequired();
+      const account = await authRepo.lockUser(tx, userId);
+      consumed = await verificationLinks.consume(userId, token).catch(() => { throw newLinkRequired(); });
+      if (!consumed) return { kind: 'invalid' };
+      if (!account || account.deletedAt) return { kind: 'deleted' };
+      if (!account.isActive) return { kind: 'inactive' };
+      if (account.emailVerifiedAt) return { kind: 'verified' };
 
-  const session = await sessionRepository.createSession({
-    userId: user.id,
-    deviceInfo,
-    ipAddress,
-    expiresAt: refreshTokenExpiresAt,
-  });
+      const user = await tx.user.update({ where: { id: userId }, data: { emailVerifiedAt: new Date() } });
+      const session = await sessionRepository.createSession({ userId, deviceInfo, ipAddress, expiresAt }, tx);
+      await authRepo.createRefreshToken({ token: refreshToken, userId, sessionId: session.id, expiresAt }, tx);
+      return { kind: 'success', user, sessionId: session.id };
+    });
+  } catch (error) {
+    // MySQL can roll back even after Redis consumed the link. Never reinstate
+    // the old link, since a newer one might already have been issued.
+    if (consumed) {
+      logger.warn({ userId }, '[AUTH] Verification transaction did not complete');
+      throw newLinkRequired();
+    }
+    throw error;
+  }
 
-  const accessToken = signAccessToken({
-    userId: user.id,
-    role: user.role,
-    sessionId: session.id,
-  });
+  switch (result.kind) {
+    case 'invalid': throw invalid();
+    case 'deleted': throw new NotFoundError('User not found', 'USER_NOT_FOUND');
+    case 'inactive': throw new ForbiddenError(
+      'This account has been deactivated. Contact support if you think this is a mistake.', ACCOUNT_DEACTIVATED,
+    );
+    case 'verified': throw new BadRequestError('This email address is already verified', 'ALREADY_VERIFIED');
+    case 'success': break;
+  }
 
-  await authRepo.createRefreshToken({
-    token: refreshToken,
-    userId: user.id,
-    sessionId: session.id,
-    expiresAt: refreshTokenExpiresAt,
-  });
-
+  const { user, sessionId } = result;
+  const accessToken = signAccessToken({ userId, role: user.role, sessionId });
   logger.info({ userId }, '[AUTH] Account verified');
 
   // Send welcome email (best-effort — don't fail verification if email fails)
@@ -238,13 +187,9 @@ export async function verifyAccount(
         </table>
       `,
     });
-  } catch (error) {
-    logger.error({ userId, err: error }, '[AUTH] Failed to send welcome email');
+  } catch {
+    logger.error({ userId }, '[AUTH] Failed to send welcome email');
   }
 
-  return {
-    user: sanitizeUser({ ...user, emailVerifiedAt: verifiedAt }),
-    accessToken,
-    refreshToken,
-  };
+  return { user: sanitizeUser(user), accessToken, refreshToken };
 }

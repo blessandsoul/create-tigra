@@ -6,10 +6,12 @@
 
 import { logger } from '@libs/logger.js';
 import { NotFoundError, ForbiddenError, ConflictError } from '@shared/errors/errors.js';
-import { RETENTION_DAYS } from '@/jobs/cleanup-deleted-accounts.job.js';
+import { RETENTION_MS } from '@/jobs/cleanup-deleted-accounts.job.js';
 import { adminRepository } from './admin.repo.js';
-import { sessionRepository } from '@modules/auth/session.repo.js';
-import { deleteRefreshTokensByUserId } from '@modules/auth/auth.repo.js';
+import {
+  assertAnotherSignInAdmin, assertMutationActor, revokeAccountCredentials, runAccountMutation,
+  type MutationActor,
+} from '@libs/account-mutation.js';
 
 import type { UserRole } from '@shared/types/index.js';
 import type { AdminUser, AdminUserDetail, AdminSession, DashboardStats } from './admin.repo.js';
@@ -35,7 +37,7 @@ class AdminService {
       ...result,
       items: result.items.map((user) => ({
         ...user,
-        purgeAt: new Date(user.deletedAt!.getTime() + RETENTION_DAYS * 24 * 60 * 60 * 1000),
+        purgeAt: new Date(user.deletedAt!.getTime() + RETENTION_MS),
       })),
     };
   }
@@ -49,17 +51,25 @@ class AdminService {
    *
    * @throws NotFoundError 404 USER_NOT_FOUND if the account does not exist (or was purged)
    * @throws ConflictError 409 USER_NOT_DELETED if the account is not deleted
+   * @throws ConflictError 409 USER_PURGE_IN_PROGRESS once a purge has claimed the account
    */
-  async restoreUser(userId: string): Promise<AdminUser> {
-    if (!(await adminRepository.restoreUser(userId))) {
-      if (!(await adminRepository.userExists(userId))) {
-        throw new NotFoundError('User not found', 'USER_NOT_FOUND');
+  async restoreUser(userId: string, actor: MutationActor): Promise<AdminUser> {
+    const user = await runAccountMutation(async tx => {
+      await assertMutationActor(tx, actor, 'ADMIN');
+      if (!(await adminRepository.restoreUser(tx, userId))) {
+        const state = await adminRepository.getPurgeState(tx, userId);
+        if (!state) {
+          throw new NotFoundError('User not found', 'USER_NOT_FOUND');
+        }
+        if (state.purgeStartedAt) {
+          throw new ConflictError('Permanent deletion has already started for this account.', 'USER_PURGE_IN_PROGRESS');
+        }
+        throw new ConflictError('This account is not deleted', 'USER_NOT_DELETED');
       }
-      throw new ConflictError('This account is not deleted', 'USER_NOT_DELETED');
-    }
-
-    const user = await adminRepository.findUserById(userId);
-    if (!user) throw new NotFoundError('User not found', 'USER_NOT_FOUND');
+      const restored = await adminRepository.findUserById(tx, userId);
+      if (!restored) throw new NotFoundError('User not found', 'USER_NOT_FOUND');
+      return restored;
+    });
 
     logger.info({ msg: 'Deleted account restored', userId });
     return user;
@@ -87,25 +97,22 @@ class AdminService {
    * An admin can never ban themselves (like changing their own role): it would
    * end their own sessions and could leave the project with no admin at all.
    */
-  async toggleUserStatus(userId: string, isActive: boolean, adminUserId: string): Promise<AdminUser> {
-    if (!isActive && userId === adminUserId) {
+  async toggleUserStatus(userId: string, isActive: boolean, actor: MutationActor): Promise<AdminUser> {
+    if (!isActive && userId === actor.userId) {
       throw new ForbiddenError('You cannot ban your own account', 'CANNOT_BAN_SELF');
     }
 
-    const user = await adminRepository.findUserById(userId);
-
-    if (!user) {
-      throw new NotFoundError('User not found');
-    }
-
-    const approveEmail = isActive && !user.emailVerifiedAt;
-    const updatedUser = await adminRepository.updateUserStatus(userId, isActive, approveEmail);
+    const { updatedUser, deletedSessions } = await runAccountMutation(async tx => {
+      await assertMutationActor(tx, actor, 'ADMIN');
+      const user = await adminRepository.findUserById(tx, userId);
+      if (!user) throw new NotFoundError('User not found');
+      if (!isActive) await assertAnotherSignInAdmin(tx, user);
+      const updatedUser = await adminRepository.updateUserStatus(tx, userId, isActive, isActive && !user.emailVerifiedAt);
+      const deletedSessions = isActive ? 0 : await revokeAccountCredentials(tx, userId);
+      return { updatedUser, deletedSessions };
+    });
 
     if (!isActive) {
-      // Force-logout: invalidate all sessions and refresh tokens
-      const deletedSessions = await sessionRepository.deleteAllUserSessions(userId);
-      await deleteRefreshTokensByUserId(userId);
-
       logger.info({
         msg: 'User deactivated and sessions invalidated',
         userId,
@@ -125,25 +132,25 @@ class AdminService {
   async changeUserRole(
     userId: string,
     role: UserRole,
-    adminUserId: string,
+    actor: MutationActor,
   ): Promise<AdminUser> {
-    if (userId === adminUserId) {
+    if (userId === actor.userId) {
       throw new ForbiddenError('Cannot change your own role');
     }
 
-    const user = await adminRepository.findUserById(userId);
-
-    if (!user) {
-      throw new NotFoundError('User not found');
-    }
-
-    const updatedUser = await adminRepository.updateUserRole(userId, role);
+    const { updatedUser, deletedSessions } = await runAccountMutation(async tx => {
+      await assertMutationActor(tx, actor, 'ADMIN');
+      const user = await adminRepository.findUserById(tx, userId);
+      if (!user) throw new NotFoundError('User not found');
+      const demotion = user.role === 'ADMIN' && role === 'USER';
+      if (demotion) await assertAnotherSignInAdmin(tx, user);
+      const updatedUser = await adminRepository.updateUserRole(tx, userId, role);
+      const deletedSessions = demotion ? await revokeAccountCredentials(tx, userId) : undefined;
+      return { updatedUser, deletedSessions };
+    });
 
     // If demoting from ADMIN to USER, invalidate sessions so new role takes effect
-    if (user.role === 'ADMIN' && role === 'USER') {
-      const deletedSessions = await sessionRepository.deleteAllUserSessions(userId);
-      await deleteRefreshTokensByUserId(userId);
-
+    if (deletedSessions !== undefined) {
       logger.info({
         msg: 'User demoted from ADMIN and sessions invalidated',
         userId,
@@ -167,13 +174,15 @@ class AdminService {
    */
   async promoteToAdmin(rawEmail: string): Promise<'promoted' | 'already-admin' | 'not-found' | 'deleted' | 'banned'> {
     const email = rawEmail.trim().toLowerCase(); // register stores emails lower-cased
-    const account = await adminRepository.findAccountStateByEmail(email);
-    if (!account) return 'not-found';
-    if (account.deletedAt) return 'deleted';
-    if (!account.isActive) return 'banned';
-    if (account.role === 'ADMIN') return 'already-admin';
-    await adminRepository.promoteToAdmin(account.id, account.emailVerifiedAt ?? new Date());
-    return 'promoted';
+    return runAccountMutation(async tx => {
+      const account = await adminRepository.findAccountStateByEmail(tx, email);
+      if (!account) return 'not-found';
+      if (account.deletedAt) return 'deleted';
+      if (!account.isActive) return 'banned';
+      if (account.role === 'ADMIN') return 'already-admin';
+      await adminRepository.promoteToAdmin(tx, account.id, account.emailVerifiedAt ?? new Date());
+      return 'promoted';
+    });
   }
 
   /**
@@ -198,22 +207,12 @@ class AdminService {
    * Force-expire a specific session.
    * Deletes the session and any associated refresh tokens.
    */
-  async forceExpireSession(sessionId: string): Promise<void> {
-    const session = await adminRepository.getSessionById(sessionId);
-
-    if (!session) {
-      throw new NotFoundError('Session not found');
-    }
-
-    // Delete refresh tokens linked to this session first
-    await adminRepository.deleteRefreshTokensBySessionId(sessionId);
-    await adminRepository.deleteSession(sessionId);
-
-    logger.info({
-      msg: 'Session force-expired by admin',
-      sessionId,
-      userId: session.userId,
+  async forceExpireSession(sessionId: string, actor: MutationActor): Promise<void> {
+    await runAccountMutation(async tx => {
+      await assertMutationActor(tx, actor, 'ADMIN');
+      if (!await adminRepository.deleteLiveSession(tx, sessionId)) throw new NotFoundError('Session not found');
     });
+    logger.info({ msg: 'Session force-expired by admin', sessionId, adminUserId: actor.userId });
   }
 }
 

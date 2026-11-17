@@ -1,17 +1,18 @@
 import { prisma, isPrismaNotFound } from '@libs/prisma.js';
-import type { Session } from '@prisma/client';
+import type { Prisma, Session } from '@prisma/client';
 
 export class SessionRepository {
   /**
-   * Create a new session
+   * Create a session in the caller's transaction when issuing credentials
+   * as part of an account state change.
    */
   async createSession(data: {
     userId: string;
     deviceInfo?: string;
     ipAddress?: string;
     expiresAt: Date;
-  }): Promise<Session> {
-    return prisma.session.create({
+  }, db: Prisma.TransactionClient = prisma): Promise<Session> {
+    return db.session.create({
       data: {
         userId: data.userId,
         deviceInfo: data.deviceInfo,

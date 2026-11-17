@@ -17,6 +17,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
+import { randomUUID } from 'node:crypto';
 import {
   PASSWORD,
   buildTestApp,
@@ -91,6 +92,22 @@ describe('the verification link', () => {
     for (const key of keys) {
       if ((await r.type(key)) === 'string') expect((await r.get(key)) ?? '').not.toContain(token);
     }
+  });
+
+  it('keeps the latest issuance when an older delivery is retried', async () => {
+    // Load Redis-dependent modules after the mail stub and test env are set.
+    const { authLinkStore } = await import('../auth-link-store.js');
+    const links = authLinkStore('verify:', 'verify-user:', 'verify-order:');
+    const account = randomUUID();
+    const old = randomUUID();
+    const current = randomUUID();
+    expect(await links.issue(account, old, '101-0')).toBe(true);
+    expect(await links.issue(account, current, '101-1')).toBe(true);
+    expect(await links.issue(account, old, '101-0')).toBe(false);
+    expect(await links.findOwner(old)).toBeNull();
+    expect(await links.findOwner(current)).toBe(account);
+    expect(await links.consume(account, current)).toBe(true);
+    expect(await links.issue(account, current, '101-1')).toBe(false);
   });
 });
 

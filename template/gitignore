@@ -9,8 +9,9 @@ out/
 
 # Environment files
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+!.env.example.production
 
 # OS files
 .DS_Store

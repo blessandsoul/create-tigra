@@ -1,17 +1,17 @@
 'use client';
 
-import { useCallback, useRef } from 'react';
+import { useRef } from 'react';
 
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation } from '@tanstack/react-query';
 import { toast } from 'sonner';
 
-import { useAppDispatch, useAppSelector } from '@/store/hooks';
+import { useAppSelector } from '@/store/hooks';
 import { useAppRouter } from '@/hooks/useAppRouter';
 import { getErrorMessage, isErrorCode, isLimitError, ERROR_CODES } from '@/lib/utils/error';
 import { ROUTES } from '@/lib/constants/routes';
 import { getSafeRedirectPath } from '@/lib/utils/security';
 import { authService } from '../services/auth.service';
-import { setUser, setLoggingOut, logout as logoutAction } from '../store/authSlice';
+import { useSessionTransition } from './useSessionTransition';
 
 import type { ILoginRequest, IRegisterRequest, IUser } from '../types/auth.types';
 
@@ -32,19 +32,15 @@ interface UseAuthReturn {
 }
 
 export const useAuth = (): UseAuthReturn => {
-  const dispatch = useAppDispatch();
   const router = useAppRouter();
-  const queryClient = useQueryClient();
+  const { completeSessionChange, signOut } = useSessionTransition();
   const { user, isAuthenticated, isInitializing, isLoggingOut } = useAppSelector((state) => state.auth);
   const pendingRedirectRef = useRef<string>(ROUTES.DASHBOARD);
 
   const loginMutation = useMutation({
     mutationFn: (data: ILoginRequest) => authService.login(data),
-    onSuccess: (data) => {
-      queryClient.clear();
-      dispatch(setUser(data.user));
-      toast.success('Signed in successfully');
-      router.push(pendingRedirectRef.current);
+    onSuccess: () => {
+      completeSessionChange(pendingRedirectRef.current);
     },
     onError: (error) => {
       // Rate limit / login lock: LoginForm shows it inline (with the wait), no toast.
@@ -71,10 +67,7 @@ export const useAuth = (): UseAuthReturn => {
         router.push(ROUTES.VERIFY_ACCOUNT);
         return;
       }
-      queryClient.clear();
-      dispatch(setUser(data.user));
-      toast.success('Account created successfully');
-      router.push(ROUTES.DASHBOARD);
+      completeSessionChange(ROUTES.DASHBOARD);
     },
     onError: (error) => {
       // Rate limit / email cap: RegisterForm shows it inline (with the wait), no toast.
@@ -83,19 +76,6 @@ export const useAuth = (): UseAuthReturn => {
     },
   });
 
-  const logout = useCallback(async (): Promise<void> => {
-    dispatch(setLoggingOut(true));
-    try {
-      await authService.logout();
-    } catch {
-      // Proceed with local logout even if server call fails
-    } finally {
-      queryClient.clear();
-      dispatch(logoutAction());
-      router.push(ROUTES.LOGIN);
-    }
-  }, [dispatch, router, queryClient]);
-
   return {
     user,
     isAuthenticated,
@@ -103,14 +83,11 @@ export const useAuth = (): UseAuthReturn => {
     login: (data: ILoginRequest, redirectTo?: string) => {
       // Validate again at the sink: whatever a caller passes, router.push after
       // login only ever receives a same-site path.
-      const safeRedirect = getSafeRedirectPath(redirectTo);
-      if (safeRedirect) {
-        pendingRedirectRef.current = safeRedirect;
-      }
+      pendingRedirectRef.current = getSafeRedirectPath(redirectTo) ?? ROUTES.DASHBOARD;
       loginMutation.mutate(data);
     },
     register: registerMutation.mutate,
-    logout,
+    logout: signOut,
     isLoggingIn: loginMutation.isPending,
     isRegistering: registerMutation.isPending,
     isLoggingOut,

@@ -8,6 +8,7 @@ import fs from 'fs-extra';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import crypto from 'crypto';
+import { projectPath, stageScaffold } from '../lib/project-files.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -45,9 +46,7 @@ const SKIP_PATTERNS = [
   '.next',
   'dist',
   'out',
-  '.env',
-  '.env.local',
-  '.env.*.local',
+  '.npmignore',
   // package-lock.json is NOT skipped: new projects get the template's tested
   // lockfiles, written with the npm in the Dockerfiles' image, so the first
   // `npm ci` (locally and in Docker) installs exactly the versions we tested.
@@ -122,15 +121,11 @@ function appRuntimeWarnings() {
 
 function shouldSkip(filePath) {
   const parts = filePath.split(path.sep);
-  return parts.some((part) =>
-    SKIP_PATTERNS.some((pattern) => {
-      if (pattern.includes('*')) {
-        const regex = new RegExp('^' + pattern.replace(/\./g, '\\.').replace(/\*/g, '.*') + '$');
-        return regex.test(part);
-      }
-      return part === pattern;
-    })
-  );
+  return parts.some((part) => {
+    const name = part.toLowerCase();
+    return SKIP_PATTERNS.includes(name) ||
+      (/^\.env(?:\.|$)/.test(name) && !['.env.example', '.env.example.production'].includes(part));
+  });
 }
 
 async function copyTemplate(templateDir, targetDir) {
@@ -152,10 +147,14 @@ async function copyTemplate(templateDir, targetDir) {
     const destPath = path.join(targetDir, destName);
 
     if (entry.isDirectory()) {
-      await fs.ensureDir(destPath);
+      await projectPath(targetDir, destName, 'directory');
+      await fs.mkdir(destPath);
       await copyTemplate(srcPath, destPath);
+    } else if (entry.isFile()) {
+      await projectPath(targetDir, destName, 'file');
+      await fs.copyFile(srcPath, destPath, fs.constants.COPYFILE_EXCL);
     } else {
-      await fs.copy(srcPath, destPath);
+      throw new Error(`Unsupported scaffold template entry: ${relativePath}`);
     }
   }
 }
@@ -214,11 +213,11 @@ function registerAddCommand(program) {
       console.log(chalk.bold('  Create Tigra') + chalk.dim(` v${VERSION}`) + chalk.dim(' — add module'));
       console.log();
 
-      const projectDir = process.cwd();
+      const projectDir = await fs.realpath(process.cwd());
 
       // Detect if we're inside a Tigra project
-      const hasServer = await fs.pathExists(path.join(projectDir, 'server', 'src', 'modules', 'auth'));
-      const hasClient = await fs.pathExists(path.join(projectDir, 'client', 'src', 'features', 'auth'));
+      const { stat: hasServer } = await projectPath(projectDir, 'server/src/modules/auth', 'directory');
+      const { stat: hasClient } = await projectPath(projectDir, 'client/src/features/auth', 'directory');
 
       if (!hasServer || !hasClient) {
         console.error(chalk.red('  This does not appear to be a Tigra project.'));
@@ -274,16 +273,6 @@ function registerAddCommand(program) {
       }
 
       if (moduleName === 'email-verification') {
-        // Check if already applied
-        const alreadyApplied = await fs.pathExists(
-          path.join(projectDir, 'server', 'src', 'modules', 'auth', 'verification.service.ts'),
-        );
-        if (alreadyApplied) {
-          console.log(chalk.yellow('  Email verification is already installed in this project.'));
-          console.log();
-          process.exit(0);
-        }
-
         const spinner = ora('Adding email verification module...').start();
 
         try {
@@ -292,7 +281,11 @@ function registerAddCommand(program) {
           );
           // Also switches REQUIRE_USER_VERIFICATION on (env.ts default + every
           // server env file), exactly as at scaffold time.
-          await applyEmailVerificationModule(projectDir);
+          const installed = await applyEmailVerificationModule(projectDir);
+          if (!installed) {
+            spinner.succeed('Email verification is already installed in this project.');
+            return;
+          }
 
           spinner.succeed('Email verification module added!');
         } catch (error) {
@@ -313,7 +306,7 @@ function registerAddCommand(program) {
         console.log(dim('    client/src/features/auth/hooks/useVerification.ts'));
         console.log();
         console.log(green('  ✓ ') + 'Files patched:');
-        console.log(dim('    auth.routes.ts, auth.schemas.ts, auth.service.ts, auth.repo.ts'));
+        console.log(dim('    auth.routes.ts, auth.schemas.ts, auth.service.ts, jobs/index.ts'));
         console.log(dim('    rate-limit.config.ts, api-endpoints.ts, error.ts, useAuth.ts'));
         console.log(dim('    postman/collection.json'));
         console.log();
@@ -373,10 +366,11 @@ async function main() {
 
       projectName = toKebabCase(projectName);
 
-      const targetDir = path.resolve(process.cwd(), projectName);
+      const parent = await fs.realpath(process.cwd());
+      const { file: targetDir, stat: targetStat } = await projectPath(parent, projectName, 'directory');
 
       // Check if directory exists and is non-empty
-      if (await fs.pathExists(targetDir)) {
+      if (targetStat) {
         const files = await fs.readdir(targetDir);
         if (files.length > 0) {
           console.error(chalk.red(`\n  Directory "${projectName}" already exists and is not empty.\n`));
@@ -439,52 +433,53 @@ async function main() {
       const spinner = ora('Scaffolding project...').start();
 
       try {
-        await fs.ensureDir(targetDir);
-        await copyTemplate(TEMPLATE_DIR, targetDir);
+        await stageScaffold(parent, projectName, async (stage) => {
+          await copyTemplate(TEMPLATE_DIR, stage);
 
-        // Replace template variables in specific files
-        for (const filePath of FILES_TO_REPLACE) {
-          const fullPath = path.join(targetDir, filePath);
-          if (await fs.pathExists(fullPath)) {
-            const content = await fs.readFile(fullPath, 'utf-8');
-            const replaced = replaceVariables(content, variables);
-            await fs.writeFile(fullPath, replaced, 'utf-8');
+          // Replace template variables in specific files
+          for (const filePath of FILES_TO_REPLACE) {
+            const fullPath = path.join(stage, filePath);
+            if (await fs.pathExists(fullPath)) {
+              const content = await fs.readFile(fullPath, 'utf-8');
+              const replaced = replaceVariables(content, variables);
+              await fs.writeFile(fullPath, replaced, 'utf-8');
+            }
           }
-        }
 
-        // Generate .env from .env.example (so users don't have to copy manually).
-        // The real JWT secret is injected HERE and only here — .env is
-        // git-ignored, while .env.example is committed and must keep the
-        // CHANGE_ME placeholder.
-        const jwtSecret = crypto.randomBytes(48).toString('hex');
-        for (const envExample of ['server/.env.example', 'client/.env.example']) {
-          const examplePath = path.join(targetDir, envExample);
-          const envPath = path.join(targetDir, envExample.replace('.env.example', '.env'));
-          if (await fs.pathExists(examplePath)) {
-            const content = await fs.readFile(examplePath, 'utf-8');
-            await fs.writeFile(
-              envPath,
-              content.replaceAll(JWT_SECRET_PLACEHOLDER, jwtSecret),
-              'utf-8',
-            );
+          // Generate .env from .env.example (so users don't have to copy manually).
+          // The real JWT secret is injected HERE and only here — .env is
+          // git-ignored, while .env.example is committed and must keep the
+          // CHANGE_ME placeholder.
+          const jwtSecret = crypto.randomBytes(48).toString('hex');
+          for (const envExample of ['server/.env.example', 'client/.env.example']) {
+            const examplePath = path.join(stage, envExample);
+            const envPath = path.join(stage, envExample.replace('.env.example', '.env'));
+            if (await fs.pathExists(examplePath)) {
+              const content = await fs.readFile(examplePath, 'utf-8');
+              await fs.writeFile(
+                envPath,
+                content.replaceAll(JWT_SECRET_PLACEHOLDER, jwtSecret),
+                { encoding: 'utf-8', mode: 0o600, flag: 'wx' },
+              );
+            }
           }
-        }
 
-        // Apply email verification module if selected. The template ships with
-        // REQUIRE_USER_VERIFICATION off everywhere (no verify route without the
-        // module); the patcher switches it on in env.ts and every env file.
-        if (enableVerification) {
-          const { applyEmailVerificationModule } = await import('../lib/patchers/email-verification.patcher.js');
-          await applyEmailVerificationModule(targetDir);
-        }
-        if (enableMetrics) {
-          const { applyMetricsModule } = await import('../lib/patchers/metrics.patcher.js');
-          await applyMetricsModule(targetDir);
-        }
-        if (enableDiagnostics) {
-          const { applyDiagnosticsModule } = await import('../lib/patchers/diagnostics.patcher.js');
-          await applyDiagnosticsModule(targetDir);
-        }
+          // Apply email verification module if selected. The template ships with
+          // REQUIRE_USER_VERIFICATION off everywhere (no verify route without the
+          // module); the patcher switches it on in env.ts and every env file.
+          if (enableVerification) {
+            const { applyEmailVerificationModule } = await import('../lib/patchers/email-verification.patcher.js');
+            await applyEmailVerificationModule(stage);
+          }
+          if (enableMetrics) {
+            const { applyMetricsModule } = await import('../lib/patchers/metrics.patcher.js');
+            await applyMetricsModule(stage);
+          }
+          if (enableDiagnostics) {
+            const { applyDiagnosticsModule } = await import('../lib/patchers/diagnostics.patcher.js');
+            await applyDiagnosticsModule(stage);
+          }
+        });
 
         spinner.succeed('Project scaffolded successfully!');
       } catch (error) {

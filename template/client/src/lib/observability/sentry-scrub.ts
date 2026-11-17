@@ -1,71 +1,88 @@
 /**
- * Privacy filter for Sentry events sent from the Next.js app (browser and the
- * Node/Edge server runtime). Mirrors the API server's scrubber
- * (server/src/libs/observability/sentry.ts) — keep the two in step.
- *
- * Why it exists: Next's `captureRequestError` attaches the incoming request's
- * headers (including the Cookie header), and the browser SDK attaches the page
- * URL and the Referer, both as request headers and as span/trace attributes.
- * Page URLs such as /reset-password?token=… and /verify-account?token=… carry
- * credentials, so every URL-like value loses its query string and fragment,
- * and cookie/auth headers are dropped, before anything is sent.
- *
- * Kept dependency-free (type-only import) so it never pulls @sentry/nextjs into
- * a bundle by itself.
+ * Privacy filter for browser and Next.js server Sentry events. Keep this
+ * contract in step with the API server under src/libs/observability/sentry.ts.
+ * The type-only import keeps the SDK out of this module's bundle.
  */
 import type { Event } from '@sentry/nextjs';
 
-const SECRET_HEADERS = new Set(['cookie', 'set-cookie', 'authorization', 'proxy-authorization', 'x-api-key', 'x-origin-verify']);
-const URL_HEADERS = new Set(['referer', 'referrer']);
+const URL_FIELDS = new Set([
+  'url', 'url.full', 'http.url', 'http.target', 'referer', 'referrer',
+  'http.request.header.referer', 'http.request.header.referrer', 'from', 'to',
+]);
+const HTTP_FIELDS = new Set(['http.request.method', 'http.method', 'http.response.status_code', 'http.status_code', 'status_code']);
+const SAFE_REQUEST_HEADERS = new Set(['referer', 'referrer']);
 
-/** Drop the query string and fragment: tokens travel there. */
-function withoutQuery(url: string): string {
-  const cut = url.search(/[?#]/);
-  return cut === -1 ? url : url.slice(0, cut);
+/** A raw URL can carry private path segments as well as query parameters. */
+function safeUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.origin;
+  } catch { /* Relative or malformed URL. */ }
+  return '(url omitted)';
 }
 
-/**
- * Clean a free-form attribute bag (breadcrumb data, span data, trace data):
- * strip queries from anything URL-like, drop query/cookie/auth attributes.
- */
+/** Keep HTTP dimensions and sanitized URLs. Arbitrary bags may hold bodies or SQL. */
 function scrubData(data: Record<string, unknown> | undefined): void {
   if (!data) return;
-  for (const key of Object.keys(data)) {
+  for (const [key, value] of Object.entries(data)) {
     const lower = key.toLowerCase();
-    if (lower.includes('query') || lower.includes('cookie') || lower.includes('authorization')) {
+    if (typeof value === 'string' && URL_FIELDS.has(lower)) {
+      data[key] = safeUrl(value);
+    } else if (!HTTP_FIELDS.has(lower) || (typeof value !== 'number' && typeof value !== 'string')) {
       delete data[key];
-      continue;
-    }
-    const value = data[key];
-    if (
-      typeof value === 'string' &&
-      (lower.includes('url') || lower.includes('referer') || lower.includes('target') || lower === 'from' || lower === 'to')
-    ) {
-      data[key] = withoutQuery(value);
     }
   }
 }
 
+/** Shared privacy contract for the generated API server and Next.js app. */
 export function scrubSentryEvent<T extends Event>(event: T): T {
+  delete event.user;
+  delete event.extra;
+  delete event.message;
+  delete event.logentry;
+
   const request = event.request;
   if (request) {
     delete request.data;
     delete request.cookies;
     delete request.query_string;
-    if (request.url) request.url = withoutQuery(request.url);
+    delete request.env;
+    if (request.url) request.url = safeUrl(request.url);
     if (request.headers) {
-      for (const name of Object.keys(request.headers)) {
-        const lower = name.toLowerCase();
-        if (SECRET_HEADERS.has(lower)) delete request.headers[name];
-        else if (URL_HEADERS.has(lower)) request.headers[name] = withoutQuery(request.headers[name]);
+      for (const [name, value] of Object.entries(request.headers)) {
+        if (SAFE_REQUEST_HEADERS.has(name.toLowerCase())) request.headers[name] = safeUrl(value);
+        else delete request.headers[name];
       }
     }
   }
 
-  if (event.transaction) event.transaction = withoutQuery(event.transaction);
-  for (const crumb of event.breadcrumbs ?? []) scrubData(crumb.data as Record<string, unknown> | undefined);
-  for (const span of event.spans ?? []) scrubData(span.data as Record<string, unknown> | undefined);
-  scrubData(event.contexts?.trace?.data as Record<string, unknown> | undefined);
-
+  if (event.tags) {
+    const { reqId, route } = event.tags;
+    event.tags = { reqId, route };
+  }
+  if (event.transaction && event.transaction_info?.source !== 'route') event.transaction = '(request)';
+  for (const exception of event.exception?.values ?? []) {
+    exception.value = 'Exception details omitted';
+    delete exception.mechanism?.data;
+    for (const frame of exception.stacktrace?.frames ?? []) {
+      delete frame.vars;
+      delete frame.abs_path;
+      delete frame.pre_context;
+      delete frame.context_line;
+      delete frame.post_context;
+    }
+  }
+  for (const crumb of event.breadcrumbs ?? []) {
+    delete crumb.message;
+    scrubData(crumb.data as Record<string, unknown> | undefined);
+  }
+  for (const span of event.spans ?? []) {
+    // Descriptions can hold SQL or a path assembled from customer data.
+    delete span.description;
+    scrubData(span.data as Record<string, unknown> | undefined);
+  }
+  const trace = event.contexts?.trace;
+  if (event.contexts) event.contexts = trace ? { trace } : undefined;
+  scrubData(trace?.data as Record<string, unknown> | undefined);
   return event;
 }

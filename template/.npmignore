@@ -1,0 +1,18 @@
+# Runtime values and interrupted installer state never belong in the npm payload.
+**/.env
+**/.env.*
+**/.env/**
+**/.env.*/**
+!**/.env.example
+!**/.env.example.production
+
+# Files produced by running or testing the scaffold in this checkout.
+**/node_modules/
+**/.next/
+**/dist/
+**/out/
+**/coverage/
+**/uploads/
+**/*.log
+**/*.tsbuildinfo
+/client/next-env.d.ts

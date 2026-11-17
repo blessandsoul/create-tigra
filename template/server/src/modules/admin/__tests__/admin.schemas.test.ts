@@ -5,6 +5,7 @@
  * from the first parse failed the "true"/"false" check of the second).
  */
 import { describe, expect, it } from 'vitest';
+import { paginatedResponse } from '@shared/responses/paginatedResponse.js';
 import { getSessionsQuerySchema, getUsersQuerySchema } from '../admin.schemas.js';
 
 const twice = <T>(schema: { parse: (v: unknown) => T }, input: unknown): { once: T; again: T } => {
@@ -34,5 +35,15 @@ describe('admin query schemas survive the second parse', () => {
   it('sessions query', () => {
     const { once, again } = twice(getSessionsQuerySchema, { page: '3', userId: '22222222-2222-4222-8222-222222222222' });
     expect(again).toEqual(once);
+  });
+
+  it.each([getUsersQuerySchema, getSessionsQuerySchema])('bounds admin list pages', (schema) => {
+    expect(schema.safeParse({ page: '1000', limit: '100' }).success).toBe(true);
+    expect(schema.safeParse({ page: '1001', limit: '100' }).success).toBe(false);
+  });
+
+  it('reports the last accessible page while keeping the complete result count', () => {
+    const { pagination } = paginatedResponse('Fixture', [], 1000, 10, 10_001).data;
+    expect(pagination).toMatchObject({ totalItems: 10_001, totalPages: 1000, hasNextPage: false });
   });
 });

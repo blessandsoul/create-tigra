@@ -33,9 +33,10 @@ class AuthService {
     await apiClient.post(API_ENDPOINTS.AUTH.LOGOUT);
   }
 
-  async getMe(): Promise<IUser> {
+  async getMe(signal?: AbortSignal): Promise<IUser> {
     const response = await apiClient.get<ApiResponse<IUser>>(
-      API_ENDPOINTS.AUTH.ME
+      API_ENDPOINTS.AUTH.ME,
+      { signal },
     );
     return response.data.data;
   }

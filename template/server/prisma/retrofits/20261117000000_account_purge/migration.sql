@@ -1,0 +1,1 @@
+ALTER TABLE `users` ADD COLUMN `purgeStartedAt` DATETIME(3) NULL;

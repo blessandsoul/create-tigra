@@ -43,7 +43,7 @@ if (env.NODE_ENV === 'production') {
 // Log all queries in development for debugging
 if (env.NODE_ENV === 'development') {
   baseClient.$on('query' as never, (e: { duration: number; query: string }) => {
-    logger.debug({ duration: e.duration, query: e.query }, 'Database query');
+    logger.debug({ duration: e.duration }, 'Database query');
   });
 }
 

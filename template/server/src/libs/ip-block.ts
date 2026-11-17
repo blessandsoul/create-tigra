@@ -8,7 +8,7 @@
  * Design decisions:
  * - DB is the source of truth for permanent blocks — survives Redis restarts
  * - Redis is the hot cache — all runtime checks hit Redis only (O(1))
- * - On server boot, syncBlockedIpsToRedis() loads all permanent blocks from DB into Redis
+ * - Boot, reconnect, and admin edits publish complete DB snapshots to Redis
  * - Fails open: if Redis is down, requests are NOT blocked (availability > security for rate limiting)
  * - Lazy cleanup: expired auto-blocks are removed on check, no separate cleanup job needed
  * - One spelling: every stored or removed block is the canonical form
@@ -19,6 +19,7 @@
  *   private/reserved address (a proxy or Docker address would block everyone).
  */
 
+import { randomUUID } from 'node:crypto';
 import { env } from '@config/env.js';
 import { prisma, isPrismaUniqueViolation } from '@libs/prisma.js';
 import { getRedis } from '@libs/redis.js';
@@ -29,8 +30,32 @@ import { normalizeIp } from '@libs/ip-address.js';
 
 // Redis keys
 const BLOCKED_IPS_KEY = 'blocked_ips';
+const BLOCKED_IPS_REVISION = 'blocked_ips:revision';
 const AUTO_BLOCKED_KEY = 'auto_blocked_ips';
 const VIOLATION_PREFIX = 'rl_violations:';
+const BLOCK_SYNC_ATTEMPTS = 3;
+
+// An expiry observed before a concurrent renewal is stale. Recheck and
+// remove in Redis together so cleaning one IP cannot drop its active block.
+const REMOVE_EXPIRED_BLOCK = `
+  local expiry = redis.call('ZSCORE', KEYS[1], ARGV[1])
+  if not expiry then return false end
+  if tonumber(expiry) > tonumber(ARGV[2]) then return expiry end
+  redis.call('ZREM', KEYS[1], ARGV[1])
+  return false
+`;
+
+// The revision check and replacement are atomic. Batch SADD to stay within
+// Lua's argument stack even when a project has a large block list.
+const REPLACE_PERMANENT_BLOCKS = `
+  if (redis.call('GET', KEYS[2]) or '') ~= ARGV[1] then return 0 end
+  redis.call('DEL', KEYS[1])
+  for i = 3, #ARGV, 500 do
+    redis.call('SADD', KEYS[1], unpack(ARGV, i, math.min(i + 499, #ARGV)))
+  end
+  redis.call('SET', KEYS[2], ARGV[2])
+  return 1
+`;
 
 // Auto-block thresholds — env-configurable (see .env.example).
 // The threshold default is deliberately high (20): auto-block must catch
@@ -43,25 +68,30 @@ const AUTO_BLOCK_WINDOW_SECONDS = env.IP_AUTO_BLOCK_WINDOW_SECONDS;       // sli
 const AUTO_BLOCK_DURATION_SECONDS = env.IP_AUTO_BLOCK_DURATION_SECONDS;   // block duration (default 3600 = 1 hour)
 
 /**
- * Sync all permanent blocked IPs from DB to Redis.
- * Called once during server startup.
+ * Publish the committed MySQL block list. Read the revision before fetching
+ * the rows so a concurrent publication forces a fresh snapshot. Admin edits
+ * use this same path after committing, even when two replicas edit one IP.
  */
 export async function syncBlockedIpsToRedis(): Promise<void> {
   try {
-    const blockedIps = await prisma.blockedIp.findMany({ select: { ip: true } });
-
     const redis = getRedis();
-
-    // Clear stale Redis state and repopulate from DB
-    await redis.del(BLOCKED_IPS_KEY);
-
-    if (blockedIps.length > 0) {
-      await redis.sadd(BLOCKED_IPS_KEY, ...blockedIps.map((b) => b.ip));
+    for (let attempt = 0; attempt < BLOCK_SYNC_ATTEMPTS; attempt++) {
+      const revision = (await redis.get(BLOCKED_IPS_REVISION)) ?? '';
+      const blockedIps = await prisma.blockedIp.findMany({ select: { ip: true } });
+      const published = await redis.eval(
+        REPLACE_PERMANENT_BLOCKS, 2, BLOCKED_IPS_KEY, BLOCKED_IPS_REVISION,
+        revision, randomUUID(), ...blockedIps.map(({ ip }) => ip),
+      );
+      if (published === 1) {
+        logger.info(`[IP-BLOCK] Synced ${blockedIps.length} blocked IPs from DB to Redis`);
+        return;
+      }
     }
-
-    logger.info(`[IP-BLOCK] Synced ${blockedIps.length} blocked IPs from DB to Redis`);
+    // After the first conflict, contenders on the new revision read their
+    // snapshots after this caller's DB edit committed.
+    logger.debug('[IP-BLOCK] Concurrent replicas published the permanent block list');
   } catch (error) {
-    logger.warn('[IP-BLOCK] Failed to sync blocked IPs from DB to Redis — permanent blocks may not be enforced until next restart');
+    logger.warn('[IP-BLOCK] Failed to sync blocked IPs from DB to Redis — will retry on the next edit or reconnect');
     logger.debug(error);
   }
 }
@@ -93,14 +123,13 @@ export async function getIpBlock(ip: string): Promise<IpBlock> {
 
     // Check auto-block list (score = expiry Unix timestamp)
     const score = await redis.zscore(AUTO_BLOCKED_KEY, ip);
-    if (score) {
-      const secondsLeft = Number(score) - Date.now() / 1000;
-      if (secondsLeft > 0) {
-        return { blocked: true, permanent: false, retryAfterSeconds: Math.max(1, Math.ceil(secondsLeft)) };
-      }
-
-      // Expired — clean up lazily
-      await redis.zrem(AUTO_BLOCKED_KEY, ip);
+    if (score === null) return { blocked: false };
+    const nowSeconds = Date.now() / 1000;
+    const expiry = Number(score) <= nowSeconds
+      ? await redis.eval(REMOVE_EXPIRED_BLOCK, 1, AUTO_BLOCKED_KEY, ip, nowSeconds)
+      : score;
+    if (typeof expiry === 'string') {
+      return { blocked: true, permanent: false, retryAfterSeconds: Math.max(1, Math.ceil(Number(expiry) - nowSeconds)) };
     }
 
     return { blocked: false };
@@ -157,13 +186,7 @@ export async function blockIp(
     throw error;
   }
 
-  // Sync to Redis cache
-  try {
-    const redis = getRedis();
-    await redis.sadd(BLOCKED_IPS_KEY, ip);
-  } catch {
-    logger.warn({ ip }, '[IP-BLOCK] Failed to sync block to Redis — will be synced on next restart');
-  }
+  await syncBlockedIpsToRedis();
 
   logger.info({ ip, blockedBy, reason }, '[IP-BLOCK] IP permanently blocked');
   return blocked;
@@ -179,13 +202,12 @@ export async function unblockIp(rawIp: string): Promise<void> {
   // Remove from DB
   await prisma.blockedIp.deleteMany({ where: { ip } });
 
-  // Remove from Redis (both permanent and auto-block)
+  // Publish the permanent list and clear any automatic block for this address.
+  await syncBlockedIpsToRedis();
   try {
-    const redis = getRedis();
-    await redis.srem(BLOCKED_IPS_KEY, ip);
-    await redis.zrem(AUTO_BLOCKED_KEY, ip);
+    await getRedis().zrem(AUTO_BLOCKED_KEY, ip);
   } catch {
-    logger.warn({ ip }, '[IP-BLOCK] Failed to sync unblock to Redis — will be synced on next restart');
+    logger.warn({ ip }, '[IP-BLOCK] Failed to clear automatic block — it will expire on schedule');
   }
 
   logger.info({ ip }, '[IP-BLOCK] IP unblocked');

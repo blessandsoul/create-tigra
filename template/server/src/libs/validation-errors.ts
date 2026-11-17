@@ -7,11 +7,8 @@
  *         message: 'Please check these fields: email, password',
  *         fields: [{ field: 'email', message: 'Invalid email address' }, ...] } }
  *
- * Never the submitted values: messages come from Zod (or Ajv), which describe
- * the rule ("Too small: expected string to have >=8 characters"), and Zod
- * drops an issue's `input` unless `reportInput` is set, which nothing here
- * does. Keep it that way: a value in a validation answer can leak a password
- * into logs, screenshots or a support ticket.
+ * Keep messages about the rule. Strict-object validators can include submitted
+ * key names, so replace that message before exposing it to an API caller.
  *
  * Malformed JSON is not "wrong input" but an unreadable request; it stays a
  * 400 BAD_REQUEST in libs/error-handler.ts.
@@ -28,6 +25,7 @@ export const MAX_FIELD_ERRORS = 20;
 interface IssueLike {
   path: ReadonlyArray<PropertyKey>;
   message: string;
+  code?: string;
 }
 
 /** Fastify's names for the request parts, shown when the whole part is wrong. */
@@ -37,11 +35,16 @@ function partName(context: string | undefined): string {
   return (context && PART_NAMES[context]) ?? 'input';
 }
 
+function safeMessage(code: string | undefined, message: string | undefined): string {
+  if (code === 'unrecognized_keys' || code === 'additionalProperties') return 'Unexpected fields';
+  return message ?? 'Invalid value';
+}
+
 /** Zod issues (from `.parse()` / `.safeParse()`) as field errors. */
 export function fieldsFromZodIssues(issues: ReadonlyArray<IssueLike>, context?: string): FieldError[] {
   return issues.slice(0, MAX_FIELD_ERRORS).map((issue) => ({
     field: issue.path.length > 0 ? issue.path.map(String).join('.') : partName(context),
-    message: issue.message,
+    message: safeMessage(issue.code, issue.message),
   }));
 }
 
@@ -52,12 +55,12 @@ export function fieldsFromZodIssues(issues: ReadonlyArray<IssueLike>, context?: 
  * params, body, querystring, headers in that order and stops at the first).
  */
 export function fieldsFromSchemaValidation(
-  validation: ReadonlyArray<{ instancePath?: string; message?: string }>,
+  validation: ReadonlyArray<{ instancePath?: string; message?: string; keyword?: string }>,
   context?: string,
 ): FieldError[] {
   return validation.slice(0, MAX_FIELD_ERRORS).map((item) => {
     const path = (item.instancePath ?? '').split('/').filter(Boolean).join('.');
-    return { field: path || partName(context), message: item.message ?? 'Invalid value' };
+    return { field: path || partName(context), message: safeMessage(item.keyword, item.message) };
   });
 }
 

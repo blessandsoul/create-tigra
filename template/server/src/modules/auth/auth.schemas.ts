@@ -1,7 +1,11 @@
 import { z } from 'zod';
 
+// Prisma's MySQL User.email column is VARCHAR(191). Apply its boundary
+// before password hashing or database access on account writes and sign-in.
+const accountEmail = z.string().max(191, 'Email address is too long').email('Invalid email address').toLowerCase().trim();
+
 export const registerSchema = z.object({
-  email: z.string().email('Invalid email address').toLowerCase().trim(),
+  email: accountEmail,
   password: z
     .string()
     .min(8, 'Password must be at least 8 characters')
@@ -16,7 +20,7 @@ export const registerSchema = z.object({
 });
 
 export const loginSchema = z.object({
-  email: z.string().email('Invalid email address').toLowerCase().trim(),
+  email: accountEmail,
   password: z.string().min(1, 'Password is required'),
 });
 
@@ -24,7 +28,7 @@ export type RegisterInput = z.infer<typeof registerSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
 
 export const forgotPasswordSchema = z.object({
-  email: z.string().email('Invalid email address').toLowerCase().trim(),
+  email: z.string().max(254).email('Invalid email address').toLowerCase().trim(),
 });
 
 export const resetPasswordSchema = z.object({

@@ -98,6 +98,25 @@ describe('dependency check cache (5 s, single-flight)', () => {
     expect(results.at(-1)).toBe(true);
   });
 
+  it('answers during a stalled check without adding more dependency work', async () => {
+    vi.useFakeTimers();
+    let finish!: (result: unknown) => void;
+    vi.mocked(prisma.$queryRaw).mockReturnValue(new Promise((resolve) => { finish = resolve; }) as never);
+    const ready = vi.fn();
+    void monitoring.checkReadiness().then(ready);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(ready).toHaveBeenCalledWith(false);
+
+    await vi.advanceTimersByTimeAsync(monitoring.DEPENDENCY_CHECK_TTL_MS);
+    expect((await monitoring.performHealthCheck()).status).toBe('unhealthy');
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(ping).toHaveBeenCalledTimes(1);
+
+    finish([{ 1: 1 }]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await monitoring.checkReadiness()).toBe(true);
+  });
+
   it('/ready reuses the check /health just made, and a cached failure is not retried', async () => {
     vi.mocked(prisma.$queryRaw).mockRejectedValue(new Error('down'));
     expect((await monitoring.performHealthCheck()).status).toBe('unhealthy');

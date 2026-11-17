@@ -39,8 +39,7 @@ export function registerAdminMetricsRoute(app: FastifyInstance): void {
   app.get<{ Querystring: MetricsQuery }>('/admin/metrics', {
     schema: { querystring: metricsQuerySchema },
     config: { rateLimit: RATE_LIMITS.ADMIN_DEFAULT },
-  }, async (request, reply) => {
-    reply.header('Cache-Control', 'no-store');
+  }, async (request) => {
     return successResponse('Metric buckets', await readMetricBuckets(request.query));
   });
 }

@@ -105,44 +105,67 @@ async function checkRedis(): Promise<CheckStatus> {
  * interval, so an outage still shows within one probe.
  */
 export const DEPENDENCY_CHECK_TTL_MS = 5_000;
+const DEPENDENCY_CHECK_WAIT_MS = 1_000;
 
-interface DependencyChecks {
-  database: CheckStatus;
-  redis: CheckStatus;
+interface CheckedDependency {
+  result: CheckStatus;
   checkedAt: number;
 }
 
-let cachedChecks: DependencyChecks | null = null;
-let checksInFlight: Promise<DependencyChecks> | null = null;
+interface CachedDependency {
+  read(): Promise<CheckedDependency>;
+  reset(): void;
+}
 
 /**
- * The database and Redis checks, cached for DEPENDENCY_CHECK_TTL_MS and
- * single-flight: callers arriving while a check runs share its promise
- * instead of starting another (a hung database would otherwise collect one
- * pending query per probe). Failures are cached too, so a down database is
- * not retried by every probe. checkDatabase/checkRedis never throw.
+ * Share one real query or ping per dependency. Answer callers at the deadline,
+ * but keep ownership of the underlying operation until it actually completes.
+ * A stalled Redis check cannot delay a fresh database result or readiness.
  */
-function checkDependencies(): Promise<DependencyChecks> {
-  if (cachedChecks && Date.now() - cachedChecks.checkedAt < DEPENDENCY_CHECK_TTL_MS) {
-    return Promise.resolve(cachedChecks);
-  }
-  if (!checksInFlight) {
-    checksInFlight = Promise.all([checkDatabase(), checkRedis()])
-      .then(([database, redis]) => {
-        cachedChecks = { database, redis, checkedAt: Date.now() };
-        return cachedChecks;
-      })
-      .finally(() => {
-        checksInFlight = null;
+function cacheDependency(name: string, check: () => Promise<CheckStatus>): CachedDependency {
+  let cached: CheckedDependency | undefined;
+  let inFlight: Promise<CheckedDependency> | undefined;
+  return {
+    read(): Promise<CheckedDependency> {
+      if (cached && Date.now() - cached.checkedAt < DEPENDENCY_CHECK_TTL_MS) return Promise.resolve(cached);
+      if (inFlight) return inFlight;
+
+      let timer: ReturnType<typeof setTimeout>;
+      const deadline = new Promise<CheckedDependency>((resolve) => {
+        timer = setTimeout(() => {
+          logger.warn({ dependency: name, timeoutMs: DEPENDENCY_CHECK_WAIT_MS }, 'Health check exceeded its deadline');
+          resolve({
+            result: { status: 'down', message: `${name} health check timed out`, responseTime: DEPENDENCY_CHECK_WAIT_MS },
+            checkedAt: Date.now(),
+          });
+        }, DEPENDENCY_CHECK_WAIT_MS);
+        timer.unref();
       });
-  }
-  return checksInFlight;
+      const actual = check().then((result) => ({ result, checkedAt: Date.now() }));
+      const pending = Promise.race([actual, deadline]);
+      inFlight = pending;
+      void actual.then((result) => {
+        clearTimeout(timer);
+        if (inFlight !== pending) return;
+        cached = result;
+        inFlight = undefined;
+      });
+      return pending;
+    },
+    reset(): void {
+      cached = undefined;
+      inFlight = undefined;
+    },
+  };
 }
+
+const databaseCheck = cacheDependency('Database', checkDatabase);
+const redisCheck = cacheDependency('Redis', checkRedis);
 
 /** Forget the cached checks, so each test starts with a real check. */
 export function resetHealthCacheForTests(): void {
-  cachedChecks = null;
-  checksInFlight = null;
+  databaseCheck.reset();
+  redisCheck.reset();
 }
 
 /** Heap use above this share of the heap LIMIT counts as degraded. */
@@ -235,11 +258,14 @@ export function shortCommit(raw: string | undefined): string | null {
 const APP_VERSION = readAppVersion();
 
 /**
- * Full health report (admins only). Database and Redis come from the shared 5 s cache
- * (checkDependencies); memory and uptime are read fresh, they cost nothing.
+ * Full health report (admins only). Database and Redis use their shared 5 s
+ * caches. Memory and uptime are read fresh.
  */
 export async function performHealthCheck(): Promise<HealthCheckResult> {
-  const { database, redis, checkedAt } = await checkDependencies();
+  const [databaseStatus, redisStatus] = await Promise.all([databaseCheck.read(), redisCheck.read()]);
+  const database = databaseStatus.result;
+  const redis = redisStatus.result;
+  const checkedAt = Math.max(databaseStatus.checkedAt, redisStatus.checkedAt);
   const memory = checkMemory();
   const uptime = checkUptime();
 
@@ -281,8 +307,8 @@ export async function performHealthCheck(): Promise<HealthCheckResult> {
  * not. Shares the cached check with /health, so it adds no query of its own.
  */
 export async function checkReadiness(): Promise<boolean> {
-  const { database } = await checkDependencies();
-  return database.status !== 'down';
+  const { result } = await databaseCheck.read();
+  return result.status !== 'down';
 }
 
 /**

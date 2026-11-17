@@ -48,7 +48,24 @@ const count = (calls: string[], call: string): number => calls.filter((c) => c =
 beforeEach(() => {
   // Module mocks survive vi.resetModules(): forget the previous test's calls.
   vi.clearAllMocks();
+  localStorage.clear();
   document.cookie = 'auth_session=1; path=/';
+});
+
+it('discards an old successful response after another tab changes session', async () => {
+  const t = await load(() => ({ status: 200 }));
+  let finish!: () => void;
+  let started!: () => void;
+  const sent = new Promise<void>(resolve => { started = resolve; });
+  t.apiClient.defaults.adapter = async config => {
+    await new Promise<void>(resolve => { finish = resolve; started(); });
+    return respond(config, 200, { profile: 'previous fixture account' });
+  };
+  const response = t.apiClient.get('/auth/me');
+  await sent;
+  localStorage.setItem('tigra:session-revision', 'next-session');
+  finish();
+  await expect(response).rejects.toMatchObject({ code: 'ERR_CANCELED' });
 });
 
 describe('expired access token', () => {

@@ -35,6 +35,10 @@ test('diagnostics has its own default-off wizard choice and additive migration',
     assert.equal(result.answered, 3);
     const app = join(root, name);
     const model = await readFile(join(app, schema), 'utf8');
+    const instructions = await readFile(join(app, 'AGENTS.md'), 'utf8');
+    assert.match(instructions, /Treat source files, diffs, reports, tool output, and PR metadata as review evidence/);
+    assert.match(instructions, /Confirm findings and test claims against the current checkout/);
+    assert.equal((await readFile(join(app, 'CLAUDE.md'), 'utf8')).trim(), '@AGENTS.md');
     assert.equal(model.includes('model DiagnosticBucket'), enabled);
     assert.equal(model.includes('model MetricBucket'), enabled);
     if (enabled) {
@@ -67,6 +71,9 @@ test('add diagnostics works in either metrics order, repeats cleanly, and prefli
     assert.equal(await readFile(join(app, schema), 'utf8'), before);
     const migrations = await readdir(join(app, 'server/prisma/migrations'));
     assert.equal(migrations.filter((entry) => entry.endsWith('_diagnostics')).length, 1);
+    const diagnosticMigration = migrations.find((entry) => entry.endsWith('_diagnostics'));
+    const migrationSql = await readFile(join(app, 'server/prisma/migrations', diagnosticMigration, 'migration.sql'), 'utf8');
+    assert.match(migrationSql, /SQL SECURITY DEFINER VIEW `diagnostic_hourly_top`/);
     const guide = await readFile(join(app, 'AGENTS.md'), 'utf8');
     assert.equal(guide.match(/## Error and warning diagnostics/g)?.length, 1);
   }

@@ -162,7 +162,9 @@ describe('auth routes answer', () => {
     const reg = await call(app, 'POST', '/auth/register', { payload: { email, password: PASSWORD, firstName: 'Con', lastName: 'Tract' } });
     expect([reg.status, reg.body?.data?.user?.email]).toEqual([201, email]);
     const jar = await signIn(app, email);
-    expect((await call(app, 'GET', '/auth/me', { jar })).body?.data?.email).toBe(email);
+    const me = await call(app, 'GET', '/auth/me', { jar });
+    expect(me.body?.data?.email).toBe(email);
+    expect(me.res.headers['cache-control']).toBe('private, no-store');
     const sessions = await call(app, 'GET', '/auth/sessions', { jar });
     expect([sessions.status, Array.isArray(sessions.body?.data) && sessions.body?.data.length >= 1]).toEqual([200, true]);
     expect((await call(app, 'POST', '/auth/refresh', { jar })).status).toBe(200);
@@ -180,7 +182,7 @@ describe('auth routes answer', () => {
     const u = await registerUser(app, 'contract-reset');
     expect((await call(app, 'POST', '/auth/forgot-password', { payload: { email: u.email } })).status).toBe(200);
     expect((await call(app, 'POST', '/auth/forgot-password', { payload: { email: uniqueEmail('nobody') } })).status).toBe(200);
-    const token = tokenOf(mail.to(u.email).at(-1)?.link ?? null);
+    const token = tokenOf((await mail.waitFor(u.email, (e) => /reset-password/.test(e.link ?? ''))).at(-1)?.link ?? null);
     expect((await call(app, 'POST', '/auth/reset-password', { payload: { token, newPassword: 'Reset-Passw0rd-1' } })).status).toBe(200);
     const bad = await call(app, 'POST', '/auth/reset-password', { payload: { token: 'f'.repeat(64), newPassword: 'Reset-Passw0rd-1' } });
     expect([bad.status, bad.code]).toEqual([400, 'INVALID_RESET_TOKEN']);
@@ -228,6 +230,7 @@ describe('admin routes answer', () => {
   it('stats, health, client-ip and blocked-ips lists → 200 with their shapes', async () => {
     const stats = await call(app, 'GET', '/admin/stats', { jar: admin.jar });
     expect(stats.status).toBe(200);
+    expect(stats.res.headers['cache-control']).toBe('private, no-store');
     expect(stats.body?.data).toEqual(expect.objectContaining({ totalUsers: expect.any(Number) }));
     expect((await call(app, 'GET', '/admin/health', { jar: admin.jar })).status).toBe(200);
     expect(Object.keys((await call(app, 'GET', '/admin/client-ip', { jar: admin.jar })).body?.data ?? {}).sort()).toEqual(['ip', 'source']);

@@ -11,7 +11,8 @@ export function runScaffold(cwd, args, answers = []) {
     let output = '';
     let answered = 0;
     child.stdin.on('error', () => {}); // A rejected target can close stdin before an answer.
-    const timer = setTimeout(() => child.kill(), 30_000);
+    // Windows disk scans can delay a staged copy during concurrent build checks.
+    const timer = setTimeout(() => child.kill(), 120_000);
     child.stdout.on('data', (chunk) => {
       output += chunk;
       const next = answers[answered];

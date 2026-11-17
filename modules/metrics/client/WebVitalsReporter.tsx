@@ -26,6 +26,8 @@ export function WebVitalsReporter(): null {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'omit',
+      // Same-origin submissions can otherwise send the page, including its query.
+      referrerPolicy: 'no-referrer',
       keepalive: true,
       body: JSON.stringify({ page: visit.page, samples: [{ kind: name.toLowerCase(), value }] }),
     }).catch(() => {});

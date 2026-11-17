@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { Prisma } from '@prisma/client';
 import type { FastifyInstance } from 'fastify';
 import { buildTestApp, db, registerAdmin, registerUser } from '@/test/integration-helpers.js';
 
@@ -20,7 +21,7 @@ it('allows only administrators to read stored diagnostics and validates bounded 
   const headers = { cookie: admin.jar.header() };
   const read = await app.inject({ url, headers });
   expect(read.statusCode).toBe(200);
-  expect(read.headers['cache-control']).toBe('no-store');
+  expect(read.headers['cache-control']).toBe('private, no-store');
   expect(read.json().data).toEqual({ groups: [], nextCursor: null });
   for (const query of [
     `from=invalid&to=${to}`,
@@ -30,6 +31,21 @@ it('allows only administrators to read stored diagnostics and validates bounded 
     `from=${from}&to=${to}&limit=101`,
     `from=${from}&to=${to}&cursor=broken`,
   ]) expect((await app.inject({ url: `${base}?${query}`, headers })).statusCode).toBe(422);
+});
+
+it('returns a safe retryable error when MySQL cancels an expensive diagnostic query', async () => {
+  const { prisma } = await import('@libs/prisma.js');
+  const admin = await registerAdmin(app, 'diagnostics-timeout');
+  const query = vi.spyOn(prisma, '$queryRaw').mockRejectedValueOnce(new Prisma.PrismaClientKnownRequestError('Fixture private detail', {
+    code: 'P2010', clientVersion: 'fixture', meta: { code: '3024' },
+  }));
+  try {
+    const read = await app.inject({ url, headers: { cookie: admin.jar.header() } });
+    expect(query.mock.calls[0]?.[0].toString()).toContain('MAX_EXECUTION_TIME(1500)');
+    expect(read.statusCode).toBe(503);
+    expect(read.json().error.code).toBe('DIAGNOSTICS_QUERY_TIMEOUT');
+    expect(read.body).not.toContain('Fixture private detail');
+  } finally { query.mockRestore(); }
 });
 
 it('stores typed failures and jobs once and ignores expected errors and raw messages', async () => {

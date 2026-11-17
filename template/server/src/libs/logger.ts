@@ -39,6 +39,15 @@ export const REDACT_PATHS: string[] = [
   ...SECRET_KEYS.flatMap((k) => [k, `*.${k}`, `*.*.${k}`, `*.*.*.${k}`]),
 ];
 
+/** Transport errors can hold request bodies, credentials and chained messages. */
+function serializeError(error: unknown): { type: string; code?: string } {
+  if (!(error instanceof Error)) return { type: 'UnknownError' };
+  const type = /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(error.name) ? error.name : 'Error';
+  const code = 'code' in error && typeof error.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(error.code)
+    ? error.code : undefined;
+  return { type, code };
+}
+
 export const logger = pino({
   level: env.LOG_LEVEL,
   // Never let secrets reach the logs (REDACT_PATHS above). `remove: true` drops
@@ -46,6 +55,17 @@ export const logger = pino({
   redact: {
     paths: REDACT_PATHS,
     remove: true,
+  },
+  hooks: {
+    logMethod(args, method): void {
+      // Pino otherwise promotes a bare Error's message to the log line.
+      if (args[0] instanceof Error) {
+        const [error, ...rest] = args;
+        method.apply(this, [{ err: error }, ...rest]);
+      } else {
+        method.apply(this, args);
+      }
+    },
   },
   ...(env.NODE_ENV !== 'production' && {
     transport: {
@@ -59,16 +79,11 @@ export const logger = pino({
     },
   }),
   serializers: {
+    err: serializeError,
     req: (req) => ({
       method: req.method,
-      url: req.url,
-      query: req.query,
-      params: req.params,
-      headers: {
-        host: req.headers.host,
-        'user-agent': req.headers['user-agent'],
-        'content-type': req.headers['content-type'],
-      },
+      route: req.routeOptions?.url ?? '(unmatched)',
+      id: req.id,
     }),
     res: (res) => ({
       statusCode: res.statusCode,

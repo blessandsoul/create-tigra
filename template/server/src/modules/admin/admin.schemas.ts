@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { PaginationSchema } from '@shared/schemas/pagination.schema.js';
 
 // ─── IP Blocking ────────────────────────────────────────────────────────────
 
@@ -29,9 +30,7 @@ export type UnblockIpParams = z.infer<typeof unblockIpParamsSchema>;
  */
 const booleanQuery = z.union([z.boolean(), z.enum(['true', 'false']).transform((v) => v === 'true')]);
 
-export const getUsersQuerySchema = z.object({
-  page: z.coerce.number().int().min(1).default(1),
-  limit: z.coerce.number().int().min(1).max(100).default(10),
+export const getUsersQuerySchema = PaginationSchema.extend({
   search: z.string().max(100).optional(),
   role: z.enum(['USER', 'ADMIN']).optional(),
   isActive: booleanQuery.optional(),
@@ -60,9 +59,7 @@ export type UpdateUserRoleInput = z.infer<typeof updateUserRoleSchema>;
 
 // ─── Session Management ─────────────────────────────────────────────────────
 
-export const getSessionsQuerySchema = z.object({
-  page: z.coerce.number().int().min(1).default(1),
-  limit: z.coerce.number().int().min(1).max(100).default(10),
+export const getSessionsQuerySchema = PaginationSchema.extend({
   userId: z.string().uuid('Invalid user ID').optional(),
 });
 

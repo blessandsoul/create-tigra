@@ -8,9 +8,9 @@
  * - The auth cleanup removes expired sessions and refresh tokens, keeps live
  *   ones, and prunes expired automatic IP blocks while keeping running ones.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { PASSWORD, buildTestApp, call, db, redis, registerUser, signIn } from '@/test/integration-helpers.js';
+import { PASSWORD, buildTestApp, call, db, redis, registerAdmin, registerUser, signIn } from '@/test/integration-helpers.js';
 
 let app: FastifyInstance;
 
@@ -47,14 +47,57 @@ describe('purge of deleted accounts', () => {
 
   it('two purges at once (two server processes) both finish without a failure; every account is gone', async () => {
     // Several accounts, so the two runs work on the same rows at the same time.
-    // Here both usually read a row before either deletes it, and the second
-    // DELETE simply removes nothing. The other order (the row is gone before
-    // the read, Prisma P2025) is pinned by cleanup-deleted-accounts.job.test.ts.
+    // A contender may skip a lock owned by the other worker. In total there
+    // must be one committed delete per account.
     const ids = await Promise.all([0, 1, 2, 3, 4, 5].map((i) => deletedAccount(`purge-race-${i}`, 40)));
     const { purgeDeletedAccounts } = await import('@jobs/cleanup-deleted-accounts.job.js');
     const results = await Promise.all([purgeDeletedAccounts(), purgeDeletedAccounts()]);
     expect(results.map((r) => r.failed)).toEqual([0, 0]);
+    expect(results.reduce((count, run) => count + run.purged, 0)).toBe(ids.length);
     expect(await (await db()).user.count({ where: { id: { in: ids } } })).toBe(0);
+  });
+
+  it('leaves a durable claim after a media error, rejects restore over HTTP, then retries', async () => {
+    const id = await deletedAccount('purge-media-retry', 31);
+    const admin = await registerAdmin(app, 'purge-media-admin');
+    const prisma = await db();
+    const { fileStorageService } = await import('@libs/storage/file-storage.service.js');
+    const { purgeDeletedAccounts } = await import('@jobs/cleanup-deleted-accounts.job.js');
+    const failure = vi.spyOn(fileStorageService, 'deleteUserMedia').mockRejectedValueOnce(new Error('fixture storage failure'));
+    try {
+      const result = await purgeDeletedAccounts();
+      expect(result).toEqual({ found: 1, purged: 0, failed: 1 });
+      const claimed = await prisma.user.findUniqueOrThrow({ where: { id } });
+      expect(claimed.purgeStartedAt).toBeInstanceOf(Date);
+    } finally {
+      failure.mockRestore();
+    }
+
+    const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+    const restore = await fetch(`${origin}/api/v1/admin/users/${id}/restore`, {
+      method: 'POST',
+      headers: { cookie: admin.jar.header() },
+    });
+    expect(restore.status).toBe(409);
+    expect(await restore.json()).toMatchObject({ error: { code: 'USER_PURGE_IN_PROGRESS' } });
+
+    // An earlier clock on a replacement worker cannot defer a committed claim.
+    expect(await purgeDeletedAccounts(new Date(0))).toEqual({ found: 1, purged: 1, failed: 0 });
+    expect(await prisma.user.count({ where: { id } })).toBe(0);
+  });
+
+  it('retains records at and after the UTC cutoff and purges only an older one', async () => {
+    const prisma = await db();
+    const now = new Date('2026-03-31T12:00:00.000Z');
+    const boundary = now.getTime() - 30 * DAY_MS;
+    const ids = await Promise.all(['before', 'at', 'after'].map((tag) => deletedAccount(`cutoff-${tag}`, 0)));
+    for (const [i, id] of ids.entries()) {
+      await prisma.user.update({ where: { id }, data: { deletedAt: new Date(boundary + i - 1) } });
+    }
+    const { purgeDeletedAccounts } = await import('@jobs/cleanup-deleted-accounts.job.js');
+    expect(await purgeDeletedAccounts(now)).toEqual({ found: 1, purged: 1, failed: 0 });
+    expect(await prisma.user.count({ where: { id: ids[0] } })).toBe(0);
+    expect(await prisma.user.count({ where: { id: { in: ids.slice(1) } } })).toBe(2);
   });
 });
 
@@ -69,6 +112,9 @@ describe('cleanup of expired auth records', () => {
     await prisma.refreshToken.updateMany({ where: { sessionId: expired.id }, data: { expiresAt: past } });
 
     const { cleanupExpiredAuth } = await import('@jobs/cleanup-expired-auth.job.js');
+    const stale = u.jar.copy();
+    expect((await call(app, 'GET', '/auth/me', { jar: stale })).status).toBe(401);
+    expect((await call(app, 'POST', '/auth/refresh', { jar: u.jar.copy() })).status).toBe(401);
     await cleanupExpiredAuth();
     expect(await prisma.session.count({ where: { id: expired.id } })).toBe(0);
     expect(await prisma.refreshToken.count({ where: { sessionId: expired.id } })).toBe(0);

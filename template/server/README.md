@@ -83,10 +83,15 @@ Wrong input is always `422 VALIDATION_FAILED` with `fields`; "slow down" answers
    stops using it (`docs/deployment.md`).
 4. Tests: unit tests next to the code (`__tests__/`), and the route's contract (401/403, 422, success) in
    `src/__tests__/routes.integration.test.ts`. That file fails when a registered route is never called.
-5. Fetching a URL a user gave you: `safeHttpClient` (`src/libs/safe-http.ts`), never `fetch`. Recurring work:
-   `startRecurringJob` (`src/jobs/schedule.ts`), never `setInterval`.
+5. Use `safeHttpClient` (`src/libs/safe-http.ts`) for user-supplied URLs. It checks each destination, applies a
+   ten-second total deadline and ten MiB body limit, and follows up to three redirects. Cross-origin redirects
+   carry only bodyless GET or HEAD requests and drop caller-supplied headers. Use `startRecurringJob`
+   (`src/jobs/schedule.ts`) for recurring work.
 
 `AGENTS.md` in this folder has the full set of rules.
+
+The admin user and session lists accept pages 1–1000 and at most 100 rows per page. The result count includes
+every match. Use the existing filters to narrow large result sets.
 
 ## Configuration
 

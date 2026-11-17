@@ -120,10 +120,13 @@ export class MetricCollector {
     return this.writing;
   }
 
-  /** Shutdown can publish a partial final window after draining sealed data. */
-  async close(): Promise<void> {
+  /** Publish a partial final window only while the shutdown budget allows it. */
+  async close(signal?: AbortSignal): Promise<void> {
     this.closed = true;
-    while (this.pending.length) await this.flush();
+    while (this.pending.length && !signal?.aborted) await this.flush();
+    // An already-running transaction has its own timeout. On return from it,
+    // the close hook must avoid starting any additional database work.
+    if (signal?.aborted) return;
     this.seal();
     await this.flush();
   }

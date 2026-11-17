@@ -10,6 +10,7 @@ CREATE TABLE `users` (
     `isActive` BOOLEAN NOT NULL DEFAULT true,
     `emailVerifiedAt` DATETIME(3) NULL,
     `deletedAt` DATETIME(3) NULL,
+    `purgeStartedAt` DATETIME(3) NULL,
     `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     `updatedAt` DATETIME(3) NOT NULL,
 
@@ -56,6 +57,27 @@ CREATE TABLE `sessions` (
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 -- CreateTable
+CREATE TABLE `retired_refresh_tokens` (
+    `fingerprint` CHAR(64) NOT NULL,
+    `sessionId` VARCHAR(191) NOT NULL,
+    `expiresAt` DATETIME(3) NOT NULL,
+
+    INDEX `retired_refresh_tokens_sessionId_idx`(`sessionId`),
+    INDEX `retired_refresh_tokens_expiresAt_idx`(`expiresAt`),
+    PRIMARY KEY (`fingerprint`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+-- CreateTable
+CREATE TABLE `avatar_cleanup` (
+    `userId` VARCHAR(191) NOT NULL,
+    `filename` VARCHAR(191) NOT NULL,
+    `dueAt` DATETIME(3) NOT NULL,
+
+    INDEX `avatar_cleanup_dueAt_idx`(`dueAt`),
+    PRIMARY KEY (`userId`, `filename`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+-- CreateTable
 CREATE TABLE `blocked_ips` (
     `id` VARCHAR(191) NOT NULL,
     `ip` VARCHAR(45) NOT NULL,
@@ -76,6 +98,9 @@ ALTER TABLE `refresh_tokens` ADD CONSTRAINT `refresh_tokens_sessionId_fkey` FORE
 
 -- AddForeignKey
 ALTER TABLE `sessions` ADD CONSTRAINT `sessions_userId_fkey` FOREIGN KEY (`userId`) REFERENCES `users`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE `retired_refresh_tokens` ADD CONSTRAINT `retired_refresh_tokens_sessionId_fkey` FOREIGN KEY (`sessionId`) REFERENCES `sessions`(`id`) ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE `blocked_ips` ADD CONSTRAINT `blocked_ips_blockedBy_fkey` FOREIGN KEY (`blockedBy`) REFERENCES `users`(`id`) ON DELETE SET NULL ON UPDATE CASCADE;

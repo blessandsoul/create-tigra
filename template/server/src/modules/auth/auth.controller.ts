@@ -4,6 +4,7 @@ import { UnauthorizedError, ForbiddenError } from '@shared/errors/errors.js';
 import { isAppError } from '@shared/errors/AppError.js';
 import { setAuthCookies, clearAuthCookies } from '@libs/cookies.js';
 import { getClientIp } from '@libs/client-ip.js';
+import type { JwtPayload } from '@shared/types/index.js';
 import type {
   RegisterInput,
   LoginInput,
@@ -79,10 +80,20 @@ export async function logout(
   request: FastifyRequest,
   reply: FastifyReply,
 ): Promise<void> {
-  const refreshToken = request.cookies.refresh_token;
-  if (refreshToken) {
-    await authService.logout(refreshToken);
+  // Verify the cookie explicitly. Logout also accepts a refresh cookie when
+  // the access cookie has expired, and works as an idempotent anonymous call.
+  let accessSession: Pick<JwtPayload, 'userId' | 'sessionId'> | undefined;
+  if (request.cookies.access_token) {
+    try {
+      const { userId, sessionId } = request.server.jwt.verify<JwtPayload>(request.cookies.access_token);
+      if (typeof userId === 'string' && userId && typeof sessionId === 'string' && sessionId) {
+        accessSession = { userId, sessionId };
+      }
+    } catch {
+      // The refresh credential can still identify the session.
+    }
   }
+  await authService.logout(request.cookies.refresh_token, accessSession);
 
   clearAuthCookies(reply);
   reply.send(successResponse('Logged out successfully', null));
@@ -108,7 +119,7 @@ export async function logoutAllSessions(
   request: FastifyRequest,
   reply: FastifyReply,
 ): Promise<void> {
-  const count = await authService.logoutAllSessions(request.user.userId);
+  const count = await authService.logoutAllSessions(request.user);
   clearAuthCookies(reply);
   reply.send(
     successResponse(`Successfully logged out from ${count} session(s)`, { count }),
@@ -120,7 +131,7 @@ export async function forgotPassword(
   reply: FastifyReply,
 ): Promise<void> {
   await authService.forgotPassword(request.body.email);
-  // Always return success to prevent email enumeration
+  // The queue accepts work before the worker determines whether an account exists.
   reply.send(successResponse('If an account exists with that email, a reset link has been sent', null));
 }
 

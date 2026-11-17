@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { authenticate } from '@libs/auth.js';
+import { preventPrivateCaching } from '@libs/private-cache.js';
 import { RATE_LIMITS } from '@config/rate-limit.config.js';
 import * as authController from './auth.controller.js';
 import {
@@ -10,6 +11,9 @@ import {
 } from './auth.schemas.js';
 
 export async function authRoutes(fastify: FastifyInstance): Promise<void> {
+  // Protect public sign-in responses too, including validation and credential errors.
+  fastify.addHook('onRequest', async (_request, reply) => preventPrivateCaching(reply));
+
   // Register - Strict rate limiting to prevent abuse
   fastify.post('/auth/register', {
     schema: {

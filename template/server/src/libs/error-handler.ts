@@ -10,10 +10,9 @@
  * 2. Wrong input (route schema or ZodError): 422 VALIDATION_FAILED with the
  *    field list, never the values (libs/validation-errors.ts).
  * 3. Other 4xx from Fastify or a plugin (malformed JSON, body too large,
- *    rate limit, multipart limits): their status, a mapped code and a fixed or
- *    Fastify message.
- * 4. Anything else: logged with its stack, sent to Sentry (a no-op unless
- *    configured), and answered with a generic 500 that reveals nothing.
+ *    rate limit, multipart limits): their status and an application-owned message.
+ * 4. Anything else: logged by route and request ID, captured by Sentry when
+ *    configured, and answered with a generic 500.
  */
 import type { FastifyError, FastifyInstance } from 'fastify';
 import { logger } from '@libs/logger.js';
@@ -46,6 +45,9 @@ export function registerErrorHandler(app: FastifyInstance): void {
 
     // AppError — our typed errors (use duck-type check to avoid instanceof issues)
     if (isAppError(error)) {
+      if (error.statusCode >= 500) {
+        Sentry.captureException(error, { tags: { reqId: request.id, route: request.routeOptions.url ?? '(unmatched)' } });
+      }
       return reply
         .status(error.statusCode)
         .send(errorResponse(error.code, error.message, error.retryAfterSeconds, error.fields));
@@ -77,15 +79,17 @@ export function registerErrorHandler(app: FastifyInstance): void {
           .send(errorResponse('MULTIPART_LIMIT', 'Too many form fields or files in this upload'));
       }
 
-      // Map common Fastify error codes to user-friendly messages
+      // Parser messages can quote input. Return a fixed message for each known
+      // category and a fixed fallback for other client errors from plugins.
       const errorCodeMap: Record<number, { code: string; message: string }> = {
         413: { code: 'FILE_TOO_LARGE', message: 'File size exceeds the maximum allowed limit' },
+        415: { code: 'BAD_REQUEST', message: 'Unsupported media type' },
         429: { code: 'RATE_LIMIT_EXCEEDED', message: 'Too many requests. Please try again later' },
       };
 
-      const errorInfo = errorCodeMap[error.statusCode] || {
+      const errorInfo = errorCodeMap[error.statusCode] ?? {
         code: 'BAD_REQUEST',
-        message: error.message || 'Bad request',
+        message: 'Bad request',
       };
 
       return reply.status(error.statusCode).send(errorResponse(errorInfo.code, errorInfo.message));
@@ -94,16 +98,16 @@ export function registerErrorHandler(app: FastifyInstance): void {
     // Unexpected error — capture in Sentry (safe no-op when SDK uninitialized),
     // then log and return a generic 500. reqId ties the event to the log line.
     const requestId = request.id || 'unknown';
-    Sentry.captureException(error, { extra: { reqId: requestId } });
+    const route = request.routeOptions.url ?? '(unmatched)';
+    Sentry.captureException(error, { tags: { reqId: requestId, route } });
     logger.error(
       {
         err: error,
-        requestId,
-        url: request.url,
+        reqId: requestId,
+        route,
         method: request.method,
-        stack: error.stack,
       },
-      `Unhandled error [${requestId}]: ${error.message}`,
+      'Unhandled request error',
     );
 
     return reply.status(500).send(errorResponse('INTERNAL_ERROR', 'Internal server error'));

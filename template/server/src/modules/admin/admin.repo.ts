@@ -4,8 +4,10 @@
  * Data access layer for admin-specific queries.
  */
 
-import { prisma, isPrismaNotFound } from '@libs/prisma.js';
+import { prisma } from '@libs/prisma.js';
+import type { Prisma } from '@prisma/client';
 
+import { calculateOffset } from '@shared/schemas/pagination.schema.js';
 import type { UserRole } from '@shared/types/index.js';
 
 // ─── Select Shapes ──────────────────────────────────────────────────────────
@@ -98,18 +100,21 @@ class AdminRepository {
     deleted?: boolean;
   }): Promise<{ items: AdminUser[]; totalItems: number }> {
     const { page, limit, search, role, isActive, sortBy, sortOrder, deleted = false } = params;
-    const offset = (page - 1) * limit;
+    const offset = calculateOffset(page, limit);
 
     // Live accounts by default; `deleted` lists only soft-deleted ones instead.
-    const where: Record<string, unknown> = {
+    const where: Prisma.UserWhereInput = {
       deletedAt: deleted ? { not: null } : null,
     };
 
     if (search) {
+      // Prisma binds this as a value, but MySQL still interprets LIKE wildcards.
+      // Escape them so the search box always finds literal text.
+      const contains = search.replace(/[\\%_]/g, '\\$&');
       where.OR = [
-        { email: { contains: search } },
-        { firstName: { contains: search } },
-        { lastName: { contains: search } },
+        { email: { contains } },
+        { firstName: { contains } },
+        { lastName: { contains } },
       ];
     }
 
@@ -125,7 +130,7 @@ class AdminRepository {
       prisma.user.findMany({
         where,
         select: adminUserSelect,
-        orderBy: { [sortBy]: sortOrder },
+        orderBy: [{ [sortBy]: sortOrder }, { id: 'asc' }],
         skip: offset,
         take: limit,
       }),
@@ -139,8 +144,8 @@ class AdminRepository {
    * Lightweight user lookup for write operations (existence + role check).
    * Use getUserDetail() when you need session count and last login.
    */
-  async findUserById(userId: string): Promise<AdminUser | null> {
-    return prisma.user.findUnique({
+  async findUserById(tx: Prisma.TransactionClient, userId: string): Promise<AdminUser | null> {
+    return tx.user.findUnique({
       where: { id: userId, deletedAt: null },
       select: adminUserSelect,
     });
@@ -189,8 +194,8 @@ class AdminRepository {
    * `approveEmail` also marks the email verified — used when an admin activates
    * a user who never verified, i.e. the admin vouches for them.
    */
-  async updateUserStatus(userId: string, isActive: boolean, approveEmail = false): Promise<AdminUser> {
-    return prisma.user.update({
+  async updateUserStatus(tx: Prisma.TransactionClient, userId: string, isActive: boolean, approveEmail = false): Promise<AdminUser> {
+    return tx.user.update({
       where: { id: userId },
       data: approveEmail ? { isActive, emailVerifiedAt: new Date() } : { isActive },
       select: adminUserSelect,
@@ -199,12 +204,12 @@ class AdminRepository {
 
   /**
    * Undo a soft delete: one conditional update, so only a deleted account
-   * changes. Returns false when there was nothing to restore (no such row, or
-   * the account is not deleted); the caller tells those two apart.
+   * changes. A committed purge claim makes restoration ineligible before
+   * the worker touches any retained files.
    */
-  async restoreUser(userId: string): Promise<boolean> {
-    const { count } = await prisma.user.updateMany({
-      where: { id: userId, deletedAt: { not: null } },
+  async restoreUser(tx: Prisma.TransactionClient, userId: string): Promise<boolean> {
+    const { count } = await tx.user.updateMany({
+      where: { id: userId, deletedAt: { not: null }, purgeStartedAt: null },
       data: { deletedAt: null, isActive: true },
     });
     return count === 1;
@@ -215,29 +220,30 @@ class AdminRepository {
    * (so it can say "restore it first" instead of "no such account").
    */
   async findAccountStateByEmail(
+    tx: Prisma.TransactionClient,
     email: string,
   ): Promise<{ id: string; role: UserRole; isActive: boolean; deletedAt: Date | null; emailVerifiedAt: Date | null } | null> {
-    return prisma.user.findUnique({
+    return tx.user.findUnique({
       where: { email },
       select: { id: true, role: true, isActive: true, deletedAt: true, emailVerifiedAt: true },
     });
   }
 
   /** Make an account ADMIN, marking its email verified if it was not (the operator vouches). */
-  async promoteToAdmin(userId: string, emailVerifiedAt: Date): Promise<void> {
-    await prisma.user.update({ where: { id: userId }, data: { role: 'ADMIN', emailVerifiedAt } });
+  async promoteToAdmin(tx: Prisma.TransactionClient, userId: string, emailVerifiedAt: Date): Promise<void> {
+    await tx.user.update({ where: { id: userId }, data: { role: 'ADMIN', emailVerifiedAt } });
   }
 
-  /** Whether a user row exists at all, deleted or not (purged rows are gone). */
-  async userExists(userId: string): Promise<boolean> {
-    return (await prisma.user.count({ where: { id: userId } })) === 1;
+  /** Distinguish an absent user from a claim that still has media to remove. */
+  async getPurgeState(tx: Prisma.TransactionClient, userId: string): Promise<{ purgeStartedAt: Date | null } | null> {
+    return tx.user.findUnique({ where: { id: userId }, select: { purgeStartedAt: true } });
   }
 
   /**
    * Update user role
    */
-  async updateUserRole(userId: string, role: UserRole): Promise<AdminUser> {
-    return prisma.user.update({
+  async updateUserRole(tx: Prisma.TransactionClient, userId: string, role: UserRole): Promise<AdminUser> {
+    return tx.user.update({
       where: { id: userId },
       data: { role },
       select: adminUserSelect,
@@ -274,10 +280,10 @@ class AdminRepository {
     userId?: string;
   }): Promise<{ items: AdminSession[]; totalItems: number }> {
     const { page, limit, userId } = params;
-    const offset = (page - 1) * limit;
+    const offset = calculateOffset(page, limit);
     const now = new Date();
 
-    const where: Record<string, unknown> = {
+    const where: Prisma.SessionWhereInput = {
       expiresAt: { gt: now },
     };
 
@@ -289,7 +295,7 @@ class AdminRepository {
       prisma.session.findMany({
         where,
         include: { user: { select: sessionUserSelect } },
-        orderBy: { lastActiveAt: 'desc' },
+        orderBy: [{ lastActiveAt: 'desc' }, { id: 'asc' }],
         skip: offset,
         take: limit,
       }),
@@ -299,33 +305,10 @@ class AdminRepository {
     return { items, totalItems };
   }
 
-  /**
-   * Get session by ID with user info
-   */
-  async getSessionById(sessionId: string): Promise<AdminSession | null> {
-    return prisma.session.findUnique({
-      where: { id: sessionId },
-      include: { user: { select: sessionUserSelect } },
-    });
-  }
-
-  /**
-   * Delete a session (no-op if already deleted)
-   */
-  async deleteSession(sessionId: string): Promise<void> {
-    try {
-      await prisma.session.delete({ where: { id: sessionId } });
-    } catch (error) {
-      if (isPrismaNotFound(error)) return;
-      throw error;
-    }
-  }
-
-  /**
-   * Delete refresh tokens linked to a specific session
-   */
-  async deleteRefreshTokensBySessionId(sessionId: string): Promise<void> {
-    await prisma.refreshToken.deleteMany({ where: { sessionId } });
+  /** The row count decides success, and the foreign key revokes its refresh tokens. */
+  async deleteLiveSession(tx: Prisma.TransactionClient, sessionId: string): Promise<boolean> {
+    const { count } = await tx.session.deleteMany({ where: { id: sessionId, expiresAt: { gt: new Date() } } });
+    return count === 1;
   }
 }
 

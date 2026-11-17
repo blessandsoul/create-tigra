@@ -7,234 +7,122 @@
 import { usersRepository } from './users.repo.js';
 import type { SafeUser } from './users.repo.js';
 import * as authRepo from '@modules/auth/auth.repo.js';
-import { sessionRepository } from '@modules/auth/session.repo.js';
-import { fileStorageService } from '@libs/storage/file-storage.service.js';
+import { avatarFileUrl, fileStorageService } from '@libs/storage/file-storage.service.js';
+import type { Prisma } from '@prisma/client';
+import { avatarCleanupKey, protectPendingAvatar, queueReplacedAvatar, tryAvatarCleanup } from './avatar-cleanup.js';
 import { imageOptimizerService } from '@libs/storage/image-optimizer.service.js';
 import { verifyPassword, hashPassword } from '@libs/password.js';
-import { NotFoundError, BadRequestError, ValidationError, ConflictError } from '@shared/errors/errors.js';
+import {
+  assertAnotherSignInAdmin, assertMutationActor, revokeAccountCredentials, runAccountMutation,
+  type MutationActor,
+} from '@libs/account-mutation.js';
+import { NotFoundError, BadRequestError, ValidationError, ConflictError, ServiceUnavailableError } from '@shared/errors/errors.js';
 import { logger } from '@libs/logger.js';
-import path from 'path';
 import type { UpdateProfileInput, ChangePasswordInput, AdminChangePasswordInput } from './users.schemas.js';
 
-/**
- * How often an upload retries pointing the database at its new file when a
- * parallel upload or delete keeps changing the avatar. Each retry means
- * someone else won a swap; 5 is plenty for one person's clicks and tabs.
- */
-const AVATAR_SWAP_ATTEMPTS = 5;
+/** Lock before checking the target so deletion and publishing have a single order. */
+async function lockTarget(tx: Prisma.TransactionClient, userId: string, actor: MutationActor): Promise<SafeUser> {
+  await authRepo.lockUser(tx, userId);
+  await assertMutationActor(tx, actor, actor.userId === userId ? undefined : 'ADMIN');
+  const user = await usersRepository.getUserById(userId, tx);
+  if (!user) throw new NotFoundError('User not found', 'USER_NOT_FOUND');
+  return user;
+}
 
-/**
- * Users Service Class
- *
- * Handles business logic for user profile and avatar operations.
- */
 class UsersService {
-  /**
-   * Uploads and sets a user's avatar
-   *
-   * Process:
-   * 1. Optimize the image (bytes decide the format; WebP out, no metadata)
-   * 2. Write it under a NEW random filename (the old avatar keeps serving)
-   * 3. Point the database at it with a compare-and-swap, retrying when a
-   *    parallel upload or delete changed the avatar in between
-   * 4. Delete exactly the file this swap replaced
-   *
-   * Why the swap: two uploads at once (double click, two tabs) must end with
-   * one file on disk, the one the database names. Each replaced URL is replaced
-   * by exactly one swap, and only that upload deletes its file, so no upload
-   * can delete a file another upload is about to point the database at.
-   *
-   * @param userId - User's unique ID
-   * @param fileBuffer - Uploaded image buffer
-   * @param originalFilename - Original filename (for logging)
-   * @returns The new avatar URL
-   * @throws NotFoundError if user not found
-   * @throws ConflictError (AVATAR_BUSY) if the avatar kept changing during the upload
-   */
   async uploadAvatar(
-    userId: string,
-    fileBuffer: Buffer,
-    originalFilename: string
+    userId: string, fileBuffer: Buffer, _originalFilename: string, actor: MutationActor,
   ): Promise<{ avatarUrl: string }> {
-    const user = await usersRepository.getUserById(userId);
-    if (!user) {
-      throw new NotFoundError('User not found', 'USER_NOT_FOUND');
-    }
+    const optimized = await imageOptimizerService.optimizeAvatar(fileBuffer);
+    const file = fileStorageService.allocateAvatar(userId);
+    const url = avatarFileUrl(file);
+    await protectPendingAvatar(file);
 
-    logger.info({
-      msg: 'Processing avatar upload',
-      userId,
-      originalFilename,
-      fileSize: fileBuffer.length,
-    });
-
-    const optimizedBuffer = await imageOptimizerService.optimizeAvatar(fileBuffer);
-    const { filename, url } = await fileStorageService.saveAvatar(userId, optimizedBuffer);
-
-    // undefined = not swapped yet; null = swapped and there was no old avatar.
-    let replaced: string | null | undefined;
+    // If MySQL retries after the rename, reuse this exact immutable file.
+    // The durable entry is removed only by the successful commit.
+    let published = false;
     try {
-      let expected = user.avatarUrl;
-      for (let attempt = 0; attempt < AVATAR_SWAP_ATTEMPTS && replaced === undefined; attempt++) {
-        if (await usersRepository.swapAvatarUrl(userId, expected, url)) {
-          replaced = expected;
-          break;
+      const previous = await runAccountMutation(async tx => {
+        const target = await lockTarget(tx, userId, actor);
+        const where = avatarCleanupKey(file);
+        const pending = await tx.avatarCleanup.findUnique({ where });
+        if (!pending || pending.dueAt.getTime() <= Date.now()) {
+          throw new ServiceUnavailableError('Avatar upload expired. Please try again.', 'AVATAR_UPLOAD_EXPIRED');
         }
-        const current = await usersRepository.getUserById(userId);
-        if (!current) throw new NotFoundError('User not found', 'USER_NOT_FOUND');
-        expected = current.avatarUrl;
-      }
+        if (!published) {
+          await fileStorageService.publishAvatar(file, optimized);
+          published = true;
+        }
+        await usersRepository.setAvatarUrl(tx, userId, url);
+        await tx.avatarCleanup.delete({ where });
+        return queueReplacedAvatar(tx, userId, target.avatarUrl);
+      });
+      await tryAvatarCleanup(previous);
+      logger.info({ userId, avatarUrl: url }, 'Avatar uploaded');
+      return { avatarUrl: url };
     } catch (error) {
-      await fileStorageService.removeAvatarFile(userId, filename);
+      await tryAvatarCleanup(file);
       throw error;
     }
-    if (replaced === undefined) {
-      await fileStorageService.removeAvatarFile(userId, filename);
-      throw new ConflictError('The avatar changed while uploading. Please try again.', 'AVATAR_BUSY');
-    }
-
-    if (replaced) {
-      await fileStorageService.removeAvatarFile(userId, path.basename(replaced));
-    }
-
-    logger.info({ msg: 'Avatar upload complete', userId, avatarUrl: url });
-
-    return { avatarUrl: url };
   }
 
-  /**
-   * Deletes a user's avatar
-   *
-   * Process:
-   * 1. Get user from database
-   * 2. Verify user has an avatar
-   * 3. Delete avatar directory from file system
-   * 4. Clear avatar URL in database
-   *
-   * @param userId - User's unique ID
-   * @throws NotFoundError if user not found
-   * @throws BadRequestError if user has no avatar to delete
-   */
-  async deleteAvatar(userId: string): Promise<void> {
-    // Get current user
-    const user = await usersRepository.getUserById(userId);
-    if (!user) {
-      throw new NotFoundError('User not found', 'USER_NOT_FOUND');
-    }
-
-    // Check if user has an avatar
-    if (!user.avatarUrl) {
-      throw new BadRequestError('User has no avatar to delete', 'NO_AVATAR');
-    }
-
-    logger.info({ msg: 'Deleting user avatar', userId, avatarUrl: user.avatarUrl });
-
-    // Delete avatar directory and all contents
-    await fileStorageService.deleteAvatar(userId);
-
-    // Clear avatar URL in database
-    await usersRepository.clearUserAvatar(userId);
-
-    logger.info({ msg: 'Avatar deleted successfully', userId });
-  }
-
-  /**
-   * Updates a user's profile
-   *
-   * @param userId - User's unique ID
-   * @param input - Fields to update (firstName, lastName)
-   * @returns Updated user
-   * @throws NotFoundError if user not found
-   *
-   * UpdateProfileSchema already guarantees at least one (trimmed, 2-100 char) field.
-   */
-  async updateProfile(userId: string, input: UpdateProfileInput): Promise<SafeUser> {
-    const { firstName, lastName } = input;
-
-    const user = await usersRepository.getUserById(userId);
-    if (!user) {
-      throw new NotFoundError('User not found', 'USER_NOT_FOUND');
-    }
-
-    logger.info({
-      msg: 'Updating user profile',
-      userId,
-      fields: Object.keys(input).filter(k => input[k as keyof UpdateProfileInput] !== undefined),
+  async deleteAvatar(userId: string, actor: MutationActor): Promise<void> {
+    const previous = await runAccountMutation(async tx => {
+      const target = await lockTarget(tx, userId, actor);
+      if (!target.avatarUrl) throw new BadRequestError('User has no avatar to delete', 'NO_AVATAR');
+      await usersRepository.setAvatarUrl(tx, userId, null);
+      return queueReplacedAvatar(tx, userId, target.avatarUrl);
     });
+    await tryAvatarCleanup(previous);
+    logger.info({ userId }, 'Avatar deleted');
+  }
 
-    const updateData: { firstName?: string; lastName?: string } = {};
-    if (firstName !== undefined) updateData.firstName = firstName;
-    if (lastName !== undefined) updateData.lastName = lastName;
-
-    const updatedUser = await usersRepository.updateUserProfile(userId, updateData);
-
-    logger.info({ msg: 'User profile updated', userId });
-
+  async updateProfile(userId: string, input: UpdateProfileInput, actor: MutationActor): Promise<SafeUser> {
+    const { firstName, lastName } = input;
+    const updatedUser = await runAccountMutation(async tx => {
+      await lockTarget(tx, userId, actor);
+      return usersRepository.updateUserProfile(tx, userId, { firstName, lastName });
+    });
+    logger.info({ userId }, 'User profile updated');
     return updatedUser;
   }
 
-  /**
-   * Changes a user's password
-   *
-   * Afterwards every OTHER session of the user ends at once. The owner's own
-   * session (`keepSessionId`, the device that asked) stays signed in: ending it
-   * too dropped the user on the login page right after "Password changed".
-   * An admin-forced change (skipPasswordVerification, no keepSessionId) and a
-   * password reset (auth.service) still end every session.
-   *
-   * @param userId - User's unique ID
-   * @param input - Current and new password
-   * @param skipPasswordVerification - true for an admin acting on another user
-   * @param keepSessionId - the owner's current session (request.user.sessionId)
-   * @throws NotFoundError if user not found
-   * @throws ValidationError (422 INVALID_CURRENT_PASSWORD) if the current password is wrong
-   * @throws BadRequestError if new password same as current
-   */
+  /** Change the password and revoke credentials as one database operation. */
   async changePassword(
     userId: string,
     input: ChangePasswordInput | AdminChangePasswordInput,
-    skipPasswordVerification: boolean = false,
-    keepSessionId?: string
+    actor: MutationActor,
   ): Promise<void> {
     const user = await authRepo.findUserById(userId);
-    if (!user) {
-      throw new NotFoundError('User not found', 'USER_NOT_FOUND');
-    }
+    if (!user) throw new NotFoundError('User not found', 'USER_NOT_FOUND');
 
-    if (!skipPasswordVerification) {
-      const fullInput = input as ChangePasswordInput;
-      const isValid = await verifyPassword(fullInput.currentPassword, user.password);
-      // 422, not 401: the caller IS signed in, and a 401 would make the client
-      // treat it as an expired session and run a pointless token refresh.
-      if (!isValid) {
-        throw new ValidationError('Current password is incorrect', 'INVALID_CURRENT_PASSWORD');
-      }
+    const selfChange = actor.userId === userId;
+    const invalidPassword = (): ValidationError =>
+      new ValidationError('Current password is incorrect', 'INVALID_CURRENT_PASSWORD');
+    if (selfChange) {
+      const { currentPassword } = input as ChangePasswordInput;
+      if (!currentPassword || !await verifyPassword(currentPassword, user.password)) throw invalidPassword();
     }
-
-    const isSamePassword = await verifyPassword(input.newPassword, user.password);
-    if (isSamePassword) {
+    if (await verifyPassword(input.newPassword, user.password)) {
       throw new BadRequestError('New password must be different from current password', 'SAME_PASSWORD');
     }
 
     const hashedPassword = await hashPassword(input.newPassword);
-    await authRepo.updateUserPassword(userId, hashedPassword);
-
-    logger.info({ msg: 'User password changed', userId });
-
-    // Security: end every other session and its refresh tokens. Only an owner
-    // change keeps its own session; without a session id, end them all.
-    const keep = !skipPasswordVerification && keepSessionId ? keepSessionId : undefined;
-    if (keep) {
-      await sessionRepository.deleteOtherUserSessions(userId, keep);
-      await authRepo.deleteRefreshTokensByUserId(userId, { exceptSessionId: keep });
-    } else {
-      await sessionRepository.deleteAllUserSessions(userId);
-      await authRepo.deleteRefreshTokensByUserId(userId);
-    }
-
-    logger.info(
-      { msg: 'Sessions invalidated after password change', userId, keptCurrentSession: Boolean(keep) },
-    );
+    const keep = selfChange ? actor.sessionId : undefined;
+    await runAccountMutation(async tx => {
+      // Refresh and sign-ins that already checked the old password take this
+      // same target lock. Password hashing stays outside the transaction.
+      const current = await authRepo.lockUser(tx, userId);
+      await assertMutationActor(tx, actor, selfChange ? undefined : 'ADMIN');
+      if (!current || current.deletedAt) throw new NotFoundError('User not found', 'USER_NOT_FOUND');
+      if (current.password !== user.password) {
+        if (selfChange) throw invalidPassword();
+        throw new ConflictError('The password has changed. Please try again.', 'PASSWORD_CHANGED');
+      }
+      await tx.user.update({ where: { id: userId }, data: { password: hashedPassword } });
+      await revokeAccountCredentials(tx, userId, keep);
+    });
+    logger.info({ msg: 'Password changed and sessions invalidated', userId, keptCurrentSession: Boolean(keep) });
   }
 
   /**
@@ -247,52 +135,39 @@ class UsersService {
    */
   async deleteAccount(
     userId: string,
-    password: string,
-    skipPasswordVerification: boolean = false
+    actor: MutationActor,
+    password?: string,
   ): Promise<void> {
-    const user = await authRepo.findUserById(userId);
-    if (!user) {
-      throw new NotFoundError('User not found', 'USER_NOT_FOUND');
-    }
-
-    if (!skipPasswordVerification) {
-      const isValid = await verifyPassword(password, user.password);
+    const selfDelete = userId === actor.userId;
+    let verifiedHash: string | undefined;
+    if (selfDelete) {
+      const user = await authRepo.findUserById(userId);
+      if (!user) throw new NotFoundError('User not found', 'USER_NOT_FOUND');
       // 422, not 401 (see changePassword): a wrong confirmation is wrong input.
-      if (!isValid) {
+      if (!password || !await verifyPassword(password, user.password)) {
         throw new ValidationError('Incorrect password', 'INVALID_PASSWORD');
       }
+      verifiedHash = user.password;
+    }
 
-      // The last active admin deleting their own account would leave nobody
-      // able to manage the project. Checked after the password, so a wrong
-      // password still answers INVALID_PASSWORD. (An admin deleting ANOTHER
-      // admin always leaves themselves, so that path needs no check.)
-      if (user.role === 'ADMIN' && (await usersRepository.countOtherActiveAdmins(userId)) === 0) {
-        throw new ConflictError(
-          'You are the only admin. Make someone else an admin before deleting your account.',
-          'LAST_ADMIN',
-        );
+    const previous = await runAccountMutation(async tx => {
+      await assertMutationActor(tx, actor, selfDelete ? undefined : 'ADMIN');
+      const user = await tx.user.findUnique({ where: { id: userId, deletedAt: null } });
+      if (!user) throw new NotFoundError('User not found', 'USER_NOT_FOUND');
+      // Password verification is expensive. Confirm the hash has not changed
+      // under the transaction before acting on the result.
+      if (selfDelete && user.password !== verifiedHash) {
+        throw new ValidationError('Incorrect password', 'INVALID_PASSWORD');
       }
-    }
+      await assertAnotherSignInAdmin(tx, user);
+      await usersRepository.softDeleteUser(tx, userId);
+      await revokeAccountCredentials(tx, userId);
+      return queueReplacedAvatar(tx, userId, user.avatarUrl);
+    });
 
-    logger.info({ msg: 'Soft-deleting user account', userId });
-
-    // Also clears avatarUrl (the photo is removed just below).
-    await usersRepository.softDeleteUser(userId);
-
-    // Delete all sessions and refresh tokens
-    await sessionRepository.deleteAllUserSessions(userId);
-    await authRepo.deleteRefreshTokensByUserId(userId);
-
-    // The avatar is PUBLIC (/uploads): remove it now, not at the 30-day purge,
-    // so a deleted account's photo stops being reachable at once. A failure
-    // must not undo the deletion: log it, the purge (files first) retries.
-    // Private files stay until the purge, unreachable since the owner can no
-    // longer sign in.
-    try {
-      await fileStorageService.deleteAvatar(userId);
-    } catch (error) {
-      logger.error({ err: error, msg: 'Account deleted but its public avatar could not be removed', userId });
-    }
+    // Only the detached avatar is eligible for removal. A concurrent restore
+    // and upload can publish a new file before this cleanup acquires the lock.
+    await tryAvatarCleanup(previous);
 
     logger.info({ msg: 'User account deleted', userId });
   }

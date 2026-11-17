@@ -22,6 +22,8 @@ export async function cleanupExpiredAuth(
   const deletedTokens = await prisma.refreshToken.deleteMany({
     where: { expiresAt: { lt: now } },
   });
+  // Request paths enforce the short deadline even between cleanup passes.
+  await prisma.retiredRefreshToken.deleteMany({ where: { expiresAt: { lte: now } } });
 
   const deletedSessions = await prisma.session.deleteMany({
     where: { expiresAt: { lt: now } },

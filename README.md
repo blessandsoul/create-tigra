@@ -261,10 +261,13 @@ npx create-tigra add metrics
 npx create-tigra add diagnostics
 ```
 
+Run one module installer at a time per checkout. If it is interrupted, rerun the command after the prior process exits so the installer can recover before applying changes. If recovery reports an intervening edit, save that edit elsewhere and restore the named file to its pre-install or installer-written version before retrying.
+
 The email verification module adds the routes (`POST /auth/send-verification`, `POST /auth/verify-account`), their integration
 tests, the client's `useVerifyAccount` / `useSendVerification` hooks and service, and sets `REQUIRE_USER_VERIFICATION=true` in `server/.env`.
 Then set `RESEND_API_KEY` in `server/.env` and restart the server. Answering "yes" to the email question when you
-create a project does the same. Run it on projects made with 4.x: it copies tests that use the 4.x test helpers.
+create a project does the same. The installer uses Tigra’s shared account transaction and Redis mail queue.
+See the [email verification upgrade guide](docs/account-ban-vs-email-verification.md) for earlier projects.
 
 The metrics module collects request and operation timings, Node runtime
 measurements, and browser Web Vitals into five-minute MySQL buckets. Apply the

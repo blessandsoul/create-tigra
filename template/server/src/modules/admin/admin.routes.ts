@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { authenticate, authorize } from '@libs/auth.js';
+import { registerAdminAuthorization } from '@libs/auth.js';
 import { RATE_LIMITS } from '@config/rate-limit.config.js';
 import * as adminController from './admin.controller.js';
 import {
@@ -14,9 +14,7 @@ import {
 } from './admin.schemas.js';
 
 export async function adminRoutes(fastify: FastifyInstance): Promise<void> {
-  // All admin routes require authentication + ADMIN role
-  fastify.addHook('preValidation', authenticate);
-  fastify.addHook('preValidation', authorize('ADMIN'));
+  registerAdminAuthorization(fastify);
 
   // ─── IP Blocking ────────────────────────────────────────────────────────
 
@@ -151,7 +149,7 @@ export async function adminRoutes(fastify: FastifyInstance): Promise<void> {
    *
    * POST /api/v1/admin/users/:userId/restore
    * Auth: Required (ADMIN)
-   * 200 with the user; 404 USER_NOT_FOUND (none, or already purged); 409 USER_NOT_DELETED
+   * 200 with the user, 404 if gone, or 409 if already restored or claimed for purge.
    */
   fastify.post('/admin/users/:userId/restore', {
     schema: { params: userIdParamsSchema },

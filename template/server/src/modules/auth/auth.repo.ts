@@ -1,6 +1,9 @@
 import { prisma, isPrismaNotFound, isPrismaWriteConflict } from '@libs/prisma.js';
 import { hashToken } from '@libs/token-hash.js';
-import type { User, RefreshToken } from '@prisma/client';
+import { assertAccountCanSignIn } from '@libs/account-status.js';
+import { assertMutationActor, revokeAccountCredentials, runAccountMutation, type MutationActor } from '@libs/account-mutation.js';
+import type { JwtPayload } from '@shared/types/index.js';
+import type { User, RefreshToken, Prisma, Session } from '@prisma/client';
 
 export async function findUserByEmail(email: string): Promise<User | null> {
   return prisma.user.findUnique({
@@ -42,8 +45,8 @@ export async function createRefreshToken(data: {
   userId: string;
   sessionId?: string;
   expiresAt: Date;
-}): Promise<RefreshToken> {
-  return prisma.refreshToken.create({
+}, db: Prisma.TransactionClient = prisma): Promise<RefreshToken> {
+  return db.refreshToken.create({
     data: { ...data, token: hashToken(data.token) },
   });
 }
@@ -65,71 +68,159 @@ export async function deleteRefreshToken(token: string): Promise<void> {
   }
 }
 
-/**
- * Atomically swap a refresh token for a new one AND move its session forward.
- *
- * The session row is what users (GET /auth/sessions) and admins see and
- * revoke, so it must stay in step with the token family: every rotation sets
- * the session's expiresAt to the new token's expiry and refreshes lastActiveAt.
- * Previously only the token's expiry slid forward, so after the first
- * JWT_REFRESH_EXPIRY window a still-used login vanished from session lists and
- * could no longer be force-expired.
- *
- * Exactly one of several parallel rotations of the same token wins. The old
- * row is removed with deleteMany, a locking DELETE whose count says whether
- * THIS transaction removed it: a parallel one waits for the row lock, then
- * removes nothing and returns false. (delete() checked the row in a snapshot
- * first, so under MySQL's REPEATABLE READ two parallel refreshes both "found"
- * it and both created a new token, forking the login; sometimes they
- * deadlocked instead and answered 500.)
- *
- * Returns false when this request did not win: the token was already rotated
- * by a parallel refresh, the session is gone, or MySQL reported a write
- * conflict with the parallel transaction. See refresh() in auth.service.ts.
- * Both tokens are passed raw and stored as fingerprints.
- */
+type RefreshRotation =
+  | { kind: 'issued'; claims: JwtPayload }
+  | { kind: 'rotated' | 'invalid' | 'expired-token' | 'expired-session' };
+
+async function retiredSession(
+  db: Prisma.TransactionClient, fingerprint: string,
+): Promise<MutationActor | null> {
+  const now = new Date();
+  const retired = await db.retiredRefreshToken.findFirst({
+    where: { fingerprint, expiresAt: { gt: now }, session: { expiresAt: { gt: now } } },
+    select: { sessionId: true, session: { select: { userId: true } } },
+  });
+  return retired ? { userId: retired.session.userId, sessionId: retired.sessionId } : null;
+}
+
 export async function rotateRefreshToken(
-  oldToken: string,
-  newData: { token: string; userId: string; sessionId: string; expiresAt: Date },
-): Promise<boolean> {
-  try {
-    return await prisma.$transaction(async (tx) => {
-      const { count } = await tx.refreshToken.deleteMany({ where: { token: hashToken(oldToken) } });
-      if (count !== 1) return false; // a parallel refresh rotated it first
-      await tx.session.update({
-        where: { id: newData.sessionId },
-        data: { expiresAt: newData.expiresAt, lastActiveAt: new Date() },
-      });
-      await tx.refreshToken.create({ data: { ...newData, token: hashToken(newData.token) } });
-      return true;
+  oldToken: string, newToken: string, getExpiry: (now: Date) => Date,
+): Promise<RefreshRotation> {
+  const fingerprint = hashToken(oldToken);
+  // This lookup only locates the user lock. The transaction reads current state
+  // again after locking so time spent waiting counts against both deadlines.
+  const candidate = await findRefreshToken(oldToken);
+  if (!candidate) return { kind: await retiredSession(prisma, fingerprint) ? 'rotated' : 'invalid' };
+
+  return runAccountMutation<RefreshRotation>(async tx => {
+    const user = await lockUser(tx, candidate.userId);
+    if (!user || user.deletedAt) return { kind: 'invalid' };
+    const stored = await tx.refreshToken.findUnique({ where: { token: fingerprint } });
+    if (!stored || stored.userId !== candidate.userId) {
+      return { kind: await retiredSession(tx, fingerprint) ? 'rotated' : 'invalid' };
+    }
+    const session = stored.sessionId ? await tx.session.findFirst({
+      where: { id: stored.sessionId, userId: stored.userId },
+      select: { id: true, expiresAt: true },
+    }) : null;
+    const now = new Date();
+    if (stored.expiresAt <= now) {
+      await tx.refreshToken.delete({ where: { id: stored.id } });
+      return { kind: 'expired-token' };
+    }
+    if (!session || session.expiresAt <= now) {
+      await tx.refreshToken.delete({ where: { id: stored.id } });
+      return { kind: 'expired-session' };
+    }
+    assertAccountCanSignIn(user);
+    const expiresAt = getExpiry(now);
+    await tx.refreshToken.delete({ where: { id: stored.id } });
+    await tx.session.update({ where: { id: session.id }, data: { expiresAt, lastActiveAt: now } });
+    await tx.refreshToken.create({
+      data: { token: hashToken(newToken), userId: stored.userId, sessionId: session.id, expiresAt },
     });
-  } catch (error) {
-    if (isPrismaNotFound(error) || isPrismaWriteConflict(error)) return false;
-    throw error;
+    // This proof is published only if the new token commits. A retired
+    // fingerprint can be used to end its session for sixty seconds.
+    await tx.retiredRefreshToken.create({
+      data: { fingerprint, sessionId: session.id, expiresAt: new Date(now.getTime() + 60_000) },
+    });
+    return { kind: 'issued', claims: { userId: stored.userId, sessionId: session.id, role: user.role } };
+  });
+}
+
+export async function revokeSession(refreshToken?: string, accessSession?: MutationActor): Promise<void> {
+  const fingerprint = refreshToken ? hashToken(refreshToken) : undefined;
+  let userId = accessSession?.userId;
+  if (!userId && fingerprint) {
+    const current = await prisma.refreshToken.findUnique({ where: { token: fingerprint } });
+    userId = current?.userId ?? (await retiredSession(prisma, fingerprint))?.userId;
   }
-}
-
-/**
- * Delete a user's refresh tokens; with `exceptSessionId`, keep that one
- * session's tokens (an owner's password change keeps the asking device signed
- * in). Tokens without a session are always deleted: the explicit `sessionId:
- * null` branch is needed because SQL `sessionId <> x` skips NULL rows.
- */
-export async function deleteRefreshTokensByUserId(
-  userId: string,
-  options: { exceptSessionId?: string } = {},
-): Promise<void> {
-  const { exceptSessionId } = options;
-  await prisma.refreshToken.deleteMany({
-    where: exceptSessionId
-      ? { userId, OR: [{ sessionId: null }, { sessionId: { not: exceptSessionId } }] }
-      : { userId },
+  if (!userId) return;
+  const owner = userId;
+  await runAccountMutation(async tx => {
+    if (!await lockUser(tx, owner)) return;
+    if (accessSession) {
+      // A verified access cookie names exactly one session, even if another
+      // browser cookie belongs to a different session.
+      await tx.session.deleteMany({ where: { id: accessSession.sessionId, userId: owner } });
+      return;
+    }
+    if (!fingerprint) return;
+    const current = await tx.refreshToken.findUnique({ where: { token: fingerprint } });
+    if (current?.userId === owner && !current.sessionId) {
+      // Credentials from before session tracking have no session to cascade.
+      await tx.refreshToken.deleteMany({ where: { token: fingerprint, userId: owner, sessionId: null } });
+      return;
+    }
+    const retired = current ? null : await retiredSession(tx, fingerprint);
+    const sessionId = current?.userId === owner ? current.sessionId : retired?.userId === owner ? retired.sessionId : null;
+    if (sessionId) await tx.session.deleteMany({ where: { id: sessionId, userId: owner } });
   });
 }
 
-export async function updateUserPassword(userId: string, hashedPassword: string): Promise<void> {
-  await prisma.user.update({
-    where: { id: userId },
-    data: { password: hashedPassword },
+export function revokeAllSessions(actor: MutationActor): Promise<number> {
+  return runAccountMutation(async tx => {
+    await lockUser(tx, actor.userId);
+    await assertMutationActor(tx, actor);
+    return revokeAccountCredentials(tx, actor.userId);
   });
+}
+
+// Sign-in, refresh and recovery acquire locks in user → session/token order.
+// Read the current row under the lock, not a transaction snapshot.
+type LockedUser = Pick<User, 'password' | 'isActive' | 'emailVerifiedAt' | 'deletedAt' | 'role'>;
+
+export async function lockUser(tx: Prisma.TransactionClient, userId: string): Promise<LockedUser | undefined> {
+  const [user] = await tx.$queryRaw<LockedUser[]>`
+    SELECT password, isActive, emailVerifiedAt, deletedAt, role FROM users WHERE id = ${userId} FOR UPDATE
+  `;
+  return user;
+}
+
+export async function createLoginSession(input: {
+  userId: string;
+  verifiedPasswordHash: string;
+  refreshToken: string;
+  expiresAt: Date;
+  deviceInfo?: string;
+  ipAddress?: string;
+}): Promise<Session | null> {
+  return prisma.$transaction(async tx => {
+    const user = await lockUser(tx, input.userId);
+    if (!user || user.deletedAt || user.password !== input.verifiedPasswordHash) return null;
+    assertAccountCanSignIn(user);
+    const session = await tx.session.create({
+      data: {
+        userId: input.userId, deviceInfo: input.deviceInfo, ipAddress: input.ipAddress,
+        expiresAt: input.expiresAt,
+      },
+    });
+    await tx.refreshToken.create({
+      data: {
+        userId: input.userId, sessionId: session.id, expiresAt: input.expiresAt,
+        token: hashToken(input.refreshToken),
+      },
+    });
+    return session;
+  });
+}
+
+export async function commitPasswordRecovery(
+  userId: string, expectedHash: string, replacementHash: string,
+): Promise<boolean> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await prisma.$transaction(async tx => {
+        const user = await lockUser(tx, userId);
+        if (!user || user.deletedAt || user.password !== expectedHash) return false;
+        await tx.user.update({ where: { id: userId }, data: { password: replacementHash } });
+        await tx.session.deleteMany({ where: { userId } });
+        // Cascades handle session-bound rows. Older records may have no session.
+        await tx.refreshToken.deleteMany({ where: { userId } });
+        return true;
+      });
+    } catch (error) {
+      if (attempt >= 3 || !isPrismaWriteConflict(error)) throw error;
+    }
+  }
 }

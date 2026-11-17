@@ -113,7 +113,7 @@ describe('avatar formats are judged by the bytes', () => {
 });
 
 describe('avatar files', () => {
-  it('a re-upload gets a new random name with a one-year cache; the old URL is 404 at once; 1 file on disk', async () => {
+  it('a re-upload gets a new random name served with no-store; the old URL is 404 at once; 1 file on disk', async () => {
     const u = await registerUser(app, 'files');
     const a = await uploadAvatar(app, u.jar, await image('jpeg'));
     const b = await uploadAvatar(app, u.jar, await image('png'));
@@ -123,7 +123,7 @@ describe('avatar files', () => {
     expect((await call(app, 'GET', urlA)).status).toBe(404);
     const fresh = await call(app, 'GET', urlB);
     expect(fresh.status).toBe(200);
-    expect(fresh.res.headers['cache-control']).toBe('public, max-age=31536000, immutable');
+    expect(fresh.res.headers['cache-control']).toBe('no-store');
     expect(urlB).toMatch(/\/avatar\/avatar-[0-9a-f]{16}\.webp$/);
     expect(await avatarUrlOf(u.id)).toBe(urlB);
     expect(filesIn(avatarDir(u.id))).toEqual([path.basename(urlB)]);

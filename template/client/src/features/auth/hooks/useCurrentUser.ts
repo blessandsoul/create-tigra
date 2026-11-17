@@ -32,15 +32,15 @@ export const useCurrentUser = (
 
   const { data, isLoading, error } = useQuery({
     queryKey: authKeys.me(),
-    queryFn: () => authService.getMe(),
+    queryFn: ({ signal }) => authService.getMe(signal),
     enabled,
     staleTime: 30 * 1000,
     retry: false,
   });
 
   useEffect(() => {
-    if (data) dispatch(setUser(data));
-  }, [data, dispatch]);
+    if (enabled && data) dispatch(setUser(data));
+  }, [enabled, data, dispatch]);
 
   useEffect(() => {
     if (!enabled || error) dispatch(setInitialized());

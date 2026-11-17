@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '@libs/prisma.js';
+import { ServiceUnavailableError } from '@shared/errors/errors.js';
 import type { DiagnosticBucket } from './diagnostics.collector.js';
 import type { DiagnosticFrame, DiagnosticSeverity, DiagnosticSource } from './diagnostics.sample.js';
 import type { DiagnosticsQuery } from './diagnostics.schemas.js';
@@ -35,6 +36,8 @@ export async function readDiagnosticGroups(query: DiagnosticsQuery): Promise<{
   groups: DiagnosticGroup[]; nextCursor: string | null;
 }> {
   const { from, to, severity, groupId, limit, cursor } = query;
+  // LIMIT bounds the response. The optimizer hint bounds the aggregation
+  // that MySQL has to complete before it can return that response.
   const rows = await prisma.$queryRaw<RankedRow[]>`
     WITH summaries AS (
       SELECT group_id, CAST(SUM(occurrences) AS UNSIGNED) AS occurrence_count,
@@ -49,7 +52,8 @@ export async function readDiagnosticGroups(query: DiagnosticsQuery): Promise<{
       SELECT summaries.*, ROW_NUMBER() OVER (ORDER BY occurrence_count DESC, group_id ASC) AS group_rank
       FROM summaries
     )
-    SELECT ranked.group_rank AS groupRank, ranked.group_id AS groupId, ranked.occurrence_count AS occurrenceCount,
+    SELECT /*+ MAX_EXECUTION_TIME(1500) */ ranked.group_rank AS groupRank,
+      ranked.group_id AS groupId, ranked.occurrence_count AS occurrenceCount,
       ranked.first_seen AS firstSeen, ranked.last_seen AS lastSeen,
       sample.severity, sample.source, sample.label, sample.code, sample.message, sample.frames, sample.release
     FROM ranked
@@ -57,7 +61,13 @@ export async function readDiagnosticGroups(query: DiagnosticsQuery): Promise<{
     ${cursor ? Prisma.sql`WHERE ranked.occurrence_count < ${cursor[0]}
       OR (ranked.occurrence_count = ${cursor[0]} AND ranked.group_id > ${cursor[1]})` : Prisma.empty}
     ORDER BY ranked.group_rank ASC
-    LIMIT ${limit + 1}`;
+    LIMIT ${limit + 1}`.catch((error: unknown) => {
+      // Prisma wraps MySQL's statement-timeout code in raw-query metadata.
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2010' && String(error.meta?.code) === '3024') {
+        throw new ServiceUnavailableError('Diagnostics query timed out. Try a narrower interval.', 'DIAGNOSTICS_QUERY_TIMEOUT');
+      }
+      throw error;
+    });
   const groups = rows.slice(0, limit).map(({ groupRank, occurrenceCount, ...row }) => ({
     ...row, rank: Number(groupRank), count: Number(occurrenceCount),
   }));

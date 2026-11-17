@@ -1,7 +1,6 @@
 /**
  * The two avatar-related queries in users.repo: soft delete clears the avatar
- * URL, and the avatar swap is a counted compare-and-swap that never touches a
- * deleted account.
+ * URL, and the avatar/profile writes keep the deleted-account predicate.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { prisma } from '@libs/prisma.js';
@@ -17,21 +16,19 @@ beforeEach(() => {
 
 describe('usersRepository', () => {
   it('softDeleteUser clears the avatar URL with the deletion', async () => {
-    await usersRepository.softDeleteUser('u1');
+    await usersRepository.softDeleteUser(prisma, 'u1');
     expect(prisma.user.update).toHaveBeenCalledWith({
       where: { id: 'u1' },
       data: { deletedAt: expect.any(Date), isActive: false, avatarUrl: null },
     });
   });
 
-  it('swapAvatarUrl changes the URL only if it is still the expected one, and says whether it did', async () => {
-    vi.mocked(prisma.user.updateMany).mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
-    await expect(usersRepository.swapAvatarUrl('u1', '/old.webp', '/new.webp')).resolves.toBe(true);
-    await expect(usersRepository.swapAvatarUrl('u1', null, '/new.webp')).resolves.toBe(false);
-    expect(prisma.user.updateMany).toHaveBeenNthCalledWith(1, {
-      where: { id: 'u1', deletedAt: null, avatarUrl: '/old.webp' },
-      data: { avatarUrl: '/new.webp' },
+  it('updates the avatar and profile only for a live target in the transaction', async () => {
+    await usersRepository.setAvatarUrl(prisma, 'u1', null);
+    await usersRepository.updateUserProfile(prisma, 'u1', { firstName: 'New' });
+    expect(prisma.user.update).toHaveBeenNthCalledWith(1, {
+      where: { id: 'u1', deletedAt: null }, data: { avatarUrl: null },
     });
-    expect(vi.mocked(prisma.user.updateMany).mock.calls[1]?.[0]?.where).toMatchObject({ avatarUrl: null });
+    expect(vi.mocked(prisma.user.update).mock.calls[1]?.[0].where).toEqual({ id: 'u1', deletedAt: null });
   });
 });

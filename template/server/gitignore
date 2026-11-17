@@ -4,10 +4,9 @@ node_modules/
 # Build
 dist/
 
-# Environment
+# Local environment and installer recovery
 .env
-.env.local
-.env*.local
+.env.*
 !.env.example
 !.env.example.production
 

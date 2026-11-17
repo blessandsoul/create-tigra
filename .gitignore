@@ -5,11 +5,15 @@ node_modules/
 dist/
 .next/
 out/
+coverage/
+*.tsbuildinfo
+/template/client/next-env.d.ts
 
 # Environment files
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+!.env.example.production
 
 # OS files
 .DS_Store
@@ -41,6 +45,9 @@ uploads/
 # Test output from CLI testing
 test-output/
 
+# Local AINOW-150 review checklist.
+/security-review-checklist.html
+
 testapp
 tigra_logs.md
 .gitnexus
@@ -49,4 +56,5 @@ drb/
 # Machine-local Codex state for this scaffold checkout. The generated-project
 # skills under template/.agents/ remain versioned and are not matched here.
 /.agents/
+/.claude/skills/gitnexus/
 .codex/

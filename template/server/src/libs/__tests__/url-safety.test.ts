@@ -27,6 +27,8 @@ describe('redactUrl', () => {
   it('strips credentials from the authority', () => {
     expect(redactUrl('https://user:pa55@api.example.com/v1/x')).toBe('https://api.example.com/v1/x');
     expect(redactUrl('http://token@example.com/')).toBe('http://example.com/');
+    expect(redactUrl('https://user:fake@password@api.example.com/x')).toBe('https://api.example.com/x');
+    expect(redactUrl('//user:fake@api.example.com/x')).toBe('//api.example.com/x');
   });
 
   it('leaves a normal URL unchanged', () => {
@@ -109,7 +111,7 @@ describe('isForbiddenOutboundIp — only public unicast is a valid destination',
     '2002:a00:5::1', // 6to4 embedding 10.0.0.5
     '224.0.0.1', '240.0.0.1', '255.255.255.255', '198.18.0.1', '192.0.0.1',
     '192.0.2.1', '198.51.100.1', '203.0.113.1', '2001:db8::1',
-    'ff02::1', 'fec0::1', '100::1', '2001::1',
+    'ff02::1', 'fec0::1', '100::1', '2001::1', '3fff::1', '5f00::1',
   ])('forbids %s', (addr) => {
     expect(isForbiddenOutboundIp(addr)).toBe(true);
   });

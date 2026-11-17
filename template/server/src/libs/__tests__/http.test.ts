@@ -192,14 +192,14 @@ describe('httpClient', () => {
       expect((thrown as InternalError).code).toBe('INTERNAL_ERROR');
     });
 
-    it('should log the error before throwing', () => {
+    it('logs a fixed message when setup fails', () => {
       const err = new Error('setup fail');
       try {
         captured.requestRejected!(err);
       } catch {
         // expected
       }
-      expect(logger.error).toHaveBeenCalledWith({ err }, '[HTTP] Request setup failed');
+      expect(logger.error).toHaveBeenCalledWith('[HTTP] Request setup failed');
     });
 
     it('should not call logger.debug on the error path', () => {
@@ -298,7 +298,7 @@ describe('httpClient', () => {
       expect((thrown as InternalError).code).toBe('INTERNAL_ERROR');
     });
 
-    it('should log method, url, status, and message', () => {
+    it('logs a method, sanitized URL, status and typed failure kind', () => {
       try {
         captured.responseRejected!(
           buildAxiosError({
@@ -311,7 +311,7 @@ describe('httpClient', () => {
         // expected
       }
       expect(logger.error).toHaveBeenCalledWith(
-        { method: 'POST', url: '/upload', status: 413, message: 'Payload Too Large' },
+        { method: 'POST', url: '/upload', status: 413, kind: 'http' },
         '[HTTP] Outbound request failed',
       );
     });
@@ -334,7 +334,7 @@ describe('httpClient', () => {
       const minimalError = { isAxiosError: true, message: 'timeout' };
       expect(() => captured.responseRejected!(minimalError)).toThrow(InternalError);
       expect(logger.error).toHaveBeenCalledWith(
-        { method: undefined, url: undefined, status: undefined, message: 'timeout' },
+        { method: undefined, url: undefined, status: undefined, kind: 'network' },
         '[HTTP] Outbound request failed',
       );
     });
@@ -367,14 +367,14 @@ describe('httpClient', () => {
       );
     });
 
-    it('should log with the generic message and err field', () => {
+    it('logs a fixed message when an unexpected outbound error occurs', () => {
       const err = new Error('network failure');
       try {
         captured.responseRejected!(err);
       } catch {
         // expected
       }
-      expect(logger.error).toHaveBeenCalledWith({ err }, '[HTTP] Unexpected outbound error');
+      expect(logger.error).toHaveBeenCalledWith('[HTTP] Unexpected outbound error');
     });
 
     it('should throw InternalError for thrown string', () => {
@@ -479,10 +479,10 @@ describe('httpClient — secrets never logged, failures typed', () => {
     expect(thrown).toMatchObject({ kind, status, statusCode: 500, code: 'INTERNAL_ERROR', message: 'Outbound HTTP request failed' });
   });
 
-  it('keeps the original error as a non-enumerable cause (never serialized with the error)', () => {
+  it('keeps the HTTP status without retaining the upstream error', () => {
     const thrown = reject({ response: { status: 500 } });
-    expect((thrown as { cause?: unknown }).cause).toBeDefined();
-    expect(Object.keys(thrown)).not.toContain('cause');
+    expect(thrown.status).toBe(500);
+    expect(thrown).not.toHaveProperty('cause');
   });
 
   it("keeps a guard's OutboundHttpError when it passes through the request chain", () => {

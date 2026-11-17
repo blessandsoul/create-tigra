@@ -7,6 +7,8 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { LookupAddress } from 'node:dns';
+import { buffer } from 'node:stream/consumers';
+import { setTimeout as delay } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createSafeHttpClient, safeHttpClient } from '../safe-http.js';
 import { isForbiddenOutboundIp } from '../url-safety.js';
@@ -31,13 +33,17 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'application/octet-stream' });
     return res.end(Buffer.alloc(11 * 1024 * 1024, 1));
   }
+  if (url.pathname === '/headers') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    return res.end(JSON.stringify(req.headers));
+  }
   res.writeHead(200, { 'content-type': 'application/json' });
   res.end(JSON.stringify({ ok: true }));
 });
 
 /** Test DNS: public.test → the local server, internal.test → 10.0.0.5, mixed.test → both. */
 const resolve = async (hostname: string): Promise<LookupAddress[]> => {
-  if (hostname === 'public.test') return [{ address: '127.0.0.1', family: 4 }];
+  if (hostname === 'public.test' || hostname === 'other.test') return [{ address: '127.0.0.1', family: 4 }];
   if (hostname === 'internal.test') return [{ address: '10.0.0.5', family: 4 }];
   if (hostname === 'mixed.test') return [{ address: '127.0.0.1', family: 4 }, { address: '169.254.169.254', family: 4 }];
   return [];
@@ -65,6 +71,13 @@ describe('safeHttpClient', () => {
   it('fetches a public target (a hostname whose every answer is allowed)', async () => {
     const res = await client.get(`http://public.test:${port}/ok`);
     expect(res.data).toEqual({ ok: true });
+  });
+
+  it('keeps the guarded adapter when a caller provides a different adapter', async () => {
+    const adapter = vi.fn().mockRejectedValue(new Error('fixture adapter should not run'));
+    const result = await client.get(`http://public.test:${port}/ok`, { adapter });
+    expect(result.data).toEqual({ ok: true });
+    expect(adapter).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -102,16 +115,65 @@ describe('safeHttpClient', () => {
     expect(error).toBeInstanceOf(OutboundHttpError);
   });
 
+  it('strips caller headers when a public redirect changes origin', async () => {
+    const headers = { Authorization: 'fixture', Cookie: 'fixture=1', 'X-Custom': 'fixture' };
+    const first = await client.get(`http://public.test:${port}/headers`, { headers });
+    expect(first.data).toMatchObject({ authorization: 'fixture', cookie: 'fixture=1', 'x-custom': 'fixture' });
+    const location = encodeURIComponent(`http://other.test:${port}/headers`);
+    const redirected = await client.get(`http://public.test:${port}/redirect?to=${location}`, { headers });
+    expect(redirected.data.host).toBe(`other.test:${port}`);
+    for (const name of ['authorization', 'cookie', 'x-custom']) expect(redirected.data).not.toHaveProperty(name);
+  });
+
+  it('retains a custom header when a public redirect stays within its origin', async () => {
+    const redirected = await client.get(`http://public.test:${port}/redirect?to=/headers`, {
+      headers: { 'X-Custom': 'fixture-same-origin' },
+    });
+    expect(redirected.data['x-custom']).toBe('fixture-same-origin');
+  });
+
+  it('declines to forward a body to a different origin', async () => {
+    const location = encodeURIComponent(`http://other.test:${port}/headers`);
+    const before = hits.length;
+    const error = await failure(client.post(`http://public.test:${port}/redirect?to=${location}`, { file: 'fixture' }));
+    expect(error.kind).toBe('blocked');
+    expect(hits.length - before).toBe(1);
+  });
+
   it('follows at most 3 redirects', async () => {
     const before = hits.length;
-    const error = await failure(client.get(`http://public.test:${port}/loop`));
+    const error = await failure(client.get(`http://public.test:${port}/loop`, { maxRedirects: 20 }));
     expect(error).toBeInstanceOf(OutboundHttpError);
     expect(hits.length - before).toBe(4); // the first request + 3 redirects
   });
 
   it('stops a response over 10 MB (kind too-large)', async () => {
-    const error = await failure(client.get(`http://public.test:${port}/big`, { responseType: 'arraybuffer' }));
+    const error = await failure(client.get(`http://public.test:${port}/big`, { responseType: 'arraybuffer', maxContentLength: -1 }));
     expect(error.kind).toBe('too-large');
+  });
+
+  it('reports a capped stream failure without exposing the transport request', async () => {
+    const response = await client.get(`http://public.test:${port}/big`, {
+      responseType: 'stream', maxContentLength: 128,
+    });
+    const error = await failure(buffer(response.data));
+    expect(error).toBeInstanceOf(OutboundHttpError);
+    expect(error.kind).toBe('too-large');
+    for (const field of ['cause', 'request', 'config']) expect(error).not.toHaveProperty(field);
+  });
+
+  it('includes DNS resolution in the deadline', async () => {
+    const slow = createSafeHttpClient({
+      resolve: async (hostname) => {
+        await delay(250);
+        return resolve(hostname);
+      },
+      isForbidden: (ip) => ip !== '127.0.0.1',
+    });
+    const before = hits.length;
+    const error = await failure(slow.get(`http://public.test:${port}/ok`, { timeout: 50 }));
+    expect(error.kind).toBe('timeout');
+    expect(hits.length).toBe(before);
   });
 
   it('ignores an HTTP_PROXY from the environment (a proxy would fetch the target for us)', async () => {

@@ -40,6 +40,9 @@ beforeAll(async () => {
 
   typed.post('/schema', { schema: { body: signupSchema } }, async () => ({ ok: true }));
   typed.post('/wide', { schema: { body: wideSchema } }, async () => ({ ok: true }));
+  const strict = z.strictObject({ name: z.string() });
+  typed.post('/strict', { schema: { body: strict } }, async () => ({ ok: true }));
+  app.post('/strict-parse', async (request) => parseInput(strict, request.body));
   typed.get('/users/:id', { schema: { params: z.object({ id: z.uuid() }) } }, async () => ({ ok: true }));
   typed.get('/list', { schema: { querystring: z.object({ page: z.coerce.number().int().min(1) }) } }, async () => ({ ok: true }));
   app.post('/parse', async (request) => passwordSchema.parse(request.body));
@@ -48,7 +51,7 @@ beforeAll(async () => {
     throw new TooManyRequestsError('Too many requests. Try again in 1 minute.', 'RATE_LIMIT_EXCEEDED', 42);
   });
   app.get('/outbound', async () => {
-    throw new OutboundHttpError('http', { status: 404, cause: new Error(`upstream said ${SECRET_VALUE}`) });
+    throw new OutboundHttpError('http', { status: 404 });
   });
   app.get('/boom', async () => {
     throw new Error(`internal detail ${SECRET_VALUE}`);
@@ -104,6 +107,13 @@ describe('global error handler', () => {
     expect(res.json().error.fields).toHaveLength(MAX_FIELD_ERRORS);
   });
 
+  it.each(['/strict', '/strict-parse'])('keeps submitted field names out of strict validation at %s', async (url) => {
+    const res = await app.inject({ method: 'POST', url, payload: { name: 'Fixture', [SECRET_VALUE]: true } });
+    expect(res.statusCode).toBe(422);
+    expectNoLeak(res.body);
+    expect(res.json().error.fields[0].message).toBe('Unexpected fields');
+  });
+
   it('schema.parse() inside a handler: same 422 shape', async () => {
     const res = await app.inject({ method: 'POST', url: '/parse', payload: { password: 'short' } });
     expect(res.statusCode).toBe(422);
@@ -131,6 +141,15 @@ describe('global error handler', () => {
     expect(res.statusCode).toBe(400);
     expect(res.json().error.code).toBe('BAD_REQUEST');
     expect(res.json().error.fields).toBeUndefined();
+    expectNoLeak(res.body);
+  });
+
+  it('returns a fixed message when malformed JSON includes an unexpected value', async () => {
+    const res = await app.inject({
+      method: 'POST', url: '/schema', headers: { 'content-type': 'application/json' }, payload: SECRET_VALUE,
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toEqual({ code: 'BAD_REQUEST', message: 'Bad request' });
     expectNoLeak(res.body);
   });
 

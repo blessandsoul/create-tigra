@@ -10,6 +10,7 @@ vi.mock('@config/env.js', () => ({
   env: {
     NODE_ENV: 'production',
     COOKIE_DOMAIN: '.example.test',
+    COOKIE_LEGACY_DOMAINS: ['previous.example.test', 'unrelated.test'],
     JWT_ACCESS_EXPIRY: '15m',
     JWT_REFRESH_EXPIRY: '7d',
   },
@@ -23,6 +24,8 @@ function fakeReply(): { reply: FastifyReply; set: Map<string, CookieOpts>; clear
   const set = new Map<string, CookieOpts>();
   const cleared: Array<[string, CookieOpts]> = [];
   const reply = {
+    header: vi.fn(),
+    request: { hostname: 'api.example.test' },
     setCookie: vi.fn((name: string, _value: string, opts: CookieOpts) => set.set(name, opts)),
     clearCookie: vi.fn((name: string, opts: CookieOpts) => cleared.push([name, opts])),
   } as unknown as FastifyReply;
@@ -76,6 +79,19 @@ describe('SameSite (never None, even with COOKIE_DOMAIN in production)', () => {
 });
 
 describe('clearAuthCookies', () => {
+  it('expires cookies at a previous domain only when the API host can clear it', () => {
+    const { reply, cleared } = fakeReply();
+    Object.assign(reply, { request: { hostname: 'api.previous.example.test' } });
+    clearAuthCookies(reply);
+    expect(cleared).toContainEqual(['refresh_token', expect.objectContaining({
+      domain: 'previous.example.test', path: '/api/v1/auth',
+    })]);
+    expect(cleared).toContainEqual(['auth_session', expect.objectContaining({
+      domain: 'previous.example.test', path: '/',
+    })]);
+    expect(cleared.some(([, options]) => options.domain === 'unrelated.test')).toBe(false);
+  });
+
   it('clears both the host-only tokens and any legacy domain-wide copies', () => {
     const { reply, cleared } = fakeReply();
     clearAuthCookies(reply);

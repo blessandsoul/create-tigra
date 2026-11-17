@@ -32,4 +32,5 @@ export interface IAuthState {
   isAuthenticated: boolean;
   isInitializing: boolean;
   isLoggingOut: boolean;
+  logoutFailed: boolean;
 }

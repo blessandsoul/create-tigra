@@ -49,8 +49,8 @@ server metrics page allowlist together. Match dynamic routes to a fixed group.
 Web Vitals describe a document visit, so client navigation does not relabel
 earlier observations. Browser delivery is best-effort. Each vital is sent at
 most once per document, including when Back restores that document from
-cache. Sends are not automatically retried. Node event-loop delay records one
-mean per sample period.
+cache. Sends omit credentials and referrers and are not automatically retried.
+Node event-loop delay records one mean per sample period.
 
 Verify new measurements in a running generated app and check stored buckets
 through the admin API. Keep user data and secrets out of metric labels.

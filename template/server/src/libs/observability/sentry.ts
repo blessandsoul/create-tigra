@@ -14,74 +14,85 @@ import { logger } from '@libs/logger.js';
 
 let initialized = false;
 
-/**
- * Privacy rule for error tracking: Sentry gets the error, never the secrets
- * around it. Same policy as the log redaction in libs/logger.ts — without it
- * a 500 during login/register/password change would ship the plaintext
- * password, the auth cookies and any token in the URL to a third party.
- *
- * Header names that must never leave the process (compared lowercase), and
- * headers whose value is a URL that may carry a token in its query string.
- * Keep in step with the client scrubber (client/src/lib/observability/sentry-scrub.ts).
- */
-const SECRET_HEADERS = new Set(['cookie', 'set-cookie', 'authorization', 'proxy-authorization', 'x-api-key', 'x-origin-verify']);
-const URL_HEADERS = new Set(['referer', 'referrer']);
+const URL_FIELDS = new Set([
+  'url', 'url.full', 'http.url', 'http.target', 'referer', 'referrer',
+  'http.request.header.referer', 'http.request.header.referrer', 'from', 'to',
+]);
+const HTTP_FIELDS = new Set(['http.request.method', 'http.method', 'http.response.status_code', 'http.status_code', 'status_code']);
+const SAFE_REQUEST_HEADERS = new Set(['referer', 'referrer']);
 
-/** Drop the query string: reset/verify tokens and other secrets travel there. */
-function withoutQuery(url: string): string {
-  const cut = url.search(/[?#]/);
-  return cut === -1 ? url : url.slice(0, cut);
+/** A raw URL can carry private path segments as well as query parameters. */
+function safeUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.origin;
+  } catch { /* Relative or malformed URL. */ }
+  return '(url omitted)';
 }
 
-/**
- * Clean a free-form attribute bag (breadcrumb data, span data, trace data):
- * strip queries from anything URL-like (url.full, http.target, referer
- * attributes, …) and drop query/cookie/auth attributes entirely.
- */
+/** Keep HTTP dimensions and sanitized URLs. Arbitrary bags may hold bodies or SQL. */
 function scrubData(data: Record<string, unknown> | undefined): void {
   if (!data) return;
-  for (const key of Object.keys(data)) {
+  for (const [key, value] of Object.entries(data)) {
     const lower = key.toLowerCase();
-    if (lower.includes('query') || lower.includes('cookie') || lower.includes('authorization')) {
+    if (typeof value === 'string' && URL_FIELDS.has(lower)) {
+      data[key] = safeUrl(value);
+    } else if (!HTTP_FIELDS.has(lower) || (typeof value !== 'number' && typeof value !== 'string')) {
       delete data[key];
-      continue;
-    }
-    const value = data[key];
-    if (
-      typeof value === 'string' &&
-      (lower.includes('url') || lower.includes('referer') || lower.includes('target') || lower === 'from' || lower === 'to')
-    ) {
-      data[key] = withoutQuery(value);
     }
   }
 }
 
-/**
- * Remove request bodies, cookies, auth headers and query strings (including
- * inside the Referer header, span/trace attributes and the transaction name)
- * from an event before it is sent. Exported for tests.
- */
+/** Shared privacy contract for the generated API server and Next.js app. */
 export function scrubSentryEvent<T extends Event>(event: T): T {
+  delete event.user;
+  delete event.extra;
+  delete event.message;
+  delete event.logentry;
+
   const request = event.request;
   if (request) {
     delete request.data;
     delete request.cookies;
     delete request.query_string;
-    if (request.url) request.url = withoutQuery(request.url);
+    delete request.env;
+    if (request.url) request.url = safeUrl(request.url);
     if (request.headers) {
-      for (const name of Object.keys(request.headers)) {
-        const lower = name.toLowerCase();
-        if (SECRET_HEADERS.has(lower)) delete request.headers[name];
-        else if (URL_HEADERS.has(lower)) request.headers[name] = withoutQuery(request.headers[name]);
+      for (const [name, value] of Object.entries(request.headers)) {
+        if (SAFE_REQUEST_HEADERS.has(name.toLowerCase())) request.headers[name] = safeUrl(value);
+        else delete request.headers[name];
       }
     }
   }
 
-  if (event.transaction) event.transaction = withoutQuery(event.transaction);
-  for (const crumb of event.breadcrumbs ?? []) scrubData(crumb.data as Record<string, unknown> | undefined);
-  for (const span of event.spans ?? []) scrubData(span.data as Record<string, unknown> | undefined);
-  scrubData(event.contexts?.trace?.data as Record<string, unknown> | undefined);
-
+  if (event.tags) {
+    const { reqId, route } = event.tags;
+    event.tags = { reqId, route };
+  }
+  if (event.transaction && event.transaction_info?.source !== 'route') event.transaction = '(request)';
+  for (const exception of event.exception?.values ?? []) {
+    exception.value = 'Exception details omitted';
+    delete exception.mechanism?.data;
+    for (const frame of exception.stacktrace?.frames ?? []) {
+      delete frame.vars;
+      delete frame.abs_path;
+      delete frame.pre_context;
+      delete frame.context_line;
+      delete frame.post_context;
+    }
+  }
+  for (const crumb of event.breadcrumbs ?? []) {
+    delete crumb.message;
+    scrubData(crumb.data as Record<string, unknown> | undefined);
+  }
+  for (const span of event.spans ?? []) {
+    // Descriptions can hold SQL or a path assembled from customer data.
+    delete span.description;
+    scrubData(span.data as Record<string, unknown> | undefined);
+  }
+  const trace = event.contexts?.trace;
+  if (event.contexts) event.contexts = trace ? { trace } : undefined;
+  scrubData(trace?.data as Record<string, unknown> | undefined);
   return event;
 }
 
@@ -109,7 +120,12 @@ export function initSentry(): void {
     sendDefaultPii: false,
     // Don't even buffer incoming request bodies (default 'medium' = 10 KB,
     // which would include login/register/password-change payloads).
-    integrations: [Sentry.httpIntegration({ maxIncomingRequestBodySize: 'none' })],
+    integrations: [
+      Sentry.httpIntegration({ maxIncomingRequestBodySize: 'none' }),
+      // Keep tracing, but let our handler capture the exception with the route
+      // and request ID. An automatic capture wins the SDK's deduplication race.
+      Sentry.fastifyIntegration({ shouldHandleError: () => false }),
+    ],
     // Last line of defence for anything another integration still attaches.
     beforeSend: (event) => scrubSentryEvent(event),
     beforeSendTransaction: (event) => scrubSentryEvent(event),

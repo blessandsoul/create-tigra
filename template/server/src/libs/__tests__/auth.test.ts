@@ -29,7 +29,7 @@ function makeRequest(tokenRole: 'USER' | 'ADMIN', sessionId: string | null = 'se
   return request as unknown as FastifyRequest;
 }
 
-const reply = {} as FastifyReply;
+const reply = { header: vi.fn() } as unknown as FastifyReply;
 
 /** The live session found for the token, carrying its user's current state. */
 function mockDbUser(user: DbUser | null): void {

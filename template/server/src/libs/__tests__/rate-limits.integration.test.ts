@@ -8,16 +8,16 @@
  * address, and enough of them would block it automatically. The file deletes
  * its limiter keys at the end, and checks the address was never blocked.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { buildTestApp, call, redis, startEmailStub, uniqueEmail, type EmailStub } from '@/test/integration-helpers.js';
+import { buildTestApp, call, db, redis, registerAdmin, registerUser, startEmailStub, uniqueEmail, type EmailStub } from '@/test/integration-helpers.js';
 
 let app: FastifyInstance;
 let mail: EmailStub;
 
 beforeAll(async () => {
   process.env.RATE_LIMIT_ENABLED = 'true';
-  process.env.RATE_LIMIT_OVERRIDES = 'DEFAULT=5/1m';
+  process.env.RATE_LIMIT_OVERRIDES = 'DEFAULT=5/1m,ADMIN_DEFAULT=2/1m';
   mail = await startEmailStub();
   app = await buildTestApp();
 });
@@ -31,6 +31,35 @@ afterAll(async () => {
 });
 
 describe('rate limits on', () => {
+  it('exempts a currently authorized admin after the anonymous quota is reached', async () => {
+    const admin = await registerAdmin(app, 'quota-admin');
+    const member = await registerUser(app, 'quota-member');
+    const url = '/admin/stats';
+    const unauthorized = [await call(app, 'GET', url), await call(app, 'GET', url, { jar: member.jar }), await call(app, 'GET', url)];
+    expect(unauthorized.map((result) => result.status)).toEqual([401, 403, 429]);
+    for (let request = 0; request < 3; request++) {
+      expect((await call(app, 'GET', url, { jar: admin.jar })).status).toBe(200);
+    }
+  });
+
+  it('refreshes permanent blocks without a separate deletion of the active cache', async () => {
+    const database = await db();
+    const connection = await redis();
+    const ip = '198.51.100.72';
+    const { syncBlockedIpsToRedis } = await import('@libs/ip-block.js');
+    await database.blockedIp.create({ data: { ip } });
+    const separateDeletion = vi.spyOn(connection, 'del');
+    try {
+      await syncBlockedIpsToRedis();
+      expect(await connection.sismember('blocked_ips', ip)).toBe(1);
+      expect(separateDeletion).not.toHaveBeenCalledWith('blocked_ips');
+    } finally {
+      separateDeletion.mockRestore();
+      await database.blockedIp.delete({ where: { ip } });
+      await syncBlockedIpsToRedis();
+    }
+  });
+
   it('the 4th forgot-password email to one address within the hour → 429', async () => {
     const email = uniqueEmail('cap');
     const statuses: number[] = [];

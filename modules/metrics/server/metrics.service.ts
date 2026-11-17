@@ -79,12 +79,16 @@ export function registerMetrics(app: FastifyInstance): MetricCollector | undefin
     if (activeCollector === collector) activeCollector = undefined;
     // The collector shares the app's shutdown budget with Redis and Prisma.
     // A stalled store must never keep the Fastify close hook waiting forever.
+    const stop = new AbortController();
     let deadline: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
-        collector.close(),
+        collector.close(stop.signal),
         new Promise<never>((_resolve, reject) => {
-          deadline = setTimeout(() => reject(new Error('Metrics flush deadline')), 2_500);
+          deadline = setTimeout(() => {
+            stop.abort();
+            reject(new Error('Metrics flush deadline'));
+          }, 2_500);
         }),
       ]);
     } catch {

@@ -5,7 +5,7 @@
  */
 import pino from 'pino';
 import { describe, expect, it } from 'vitest';
-import { REDACT_PATHS } from '@libs/logger.js';
+import { logger, REDACT_PATHS } from '@libs/logger.js';
 
 function logged(obj: Record<string, unknown>): string {
   const lines: string[] = [];
@@ -17,6 +17,15 @@ function logged(obj: Record<string, unknown>): string {
 const SECRET = 'leak-canary-9W4K';
 
 describe('log redaction', () => {
+  it('serializes an error without its message, nested cause or request data', () => {
+    const error = Object.assign(new TypeError(`fixture error ${SECRET}`, { cause: new Error(SECRET) }), {
+      code: 'P2025', config: { headers: { authorization: SECRET } },
+    });
+    const { err } = (logger as unknown as { [pino.symbols.serializersSym]: { err: (value: unknown) => unknown } })[pino.symbols.serializersSym];
+    const serialized = err(error);
+    expect(serialized).toMatchObject({ type: 'TypeError', code: 'P2025' });
+    expect(JSON.stringify(serialized)).not.toContain(SECRET);
+  });
   it('removes secrets at the top level and one, two and three levels deep', () => {
     for (const obj of [
       { password: SECRET },

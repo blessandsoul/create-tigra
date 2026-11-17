@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { getRedis } from '@libs/redis.js';
 import { prisma } from '@libs/prisma.js';
-import { blockIp, getIpBlock, pruneExpiredAutoBlocks, recordRateLimitViolation, unblockIp } from '../ip-block.js';
+import { blockIp, getIpBlock, pruneExpiredAutoBlocks, recordRateLimitViolation, syncBlockedIpsToRedis, unblockIp } from '../ip-block.js';
 
 // Self-contained env so ip-block.ts can read its threshold constants at import
 // time without loading/validating the real environment.
@@ -31,15 +31,14 @@ vi.mock('@libs/logger.js', () => ({
 }));
 
 const redisMock = {
-  del: vi.fn(),
+  get: vi.fn(),
+  eval: vi.fn(),
   zadd: vi.fn(),
   incr: vi.fn(),
   expire: vi.fn(),
   sismember: vi.fn(),
   zscore: vi.fn(),
   zrem: vi.fn(),
-  sadd: vi.fn(),
-  srem: vi.fn(),
   zremrangebyscore: vi.fn(),
 };
 
@@ -89,8 +88,17 @@ describe('getIpBlock — block state with the time left', () => {
 
   it('cleans up an expired automatic block and reports no block', async () => {
     redisMock.zscore.mockResolvedValue(String(Date.now() / 1000 - 5));
+    redisMock.eval.mockResolvedValueOnce(null);
     expect(await getIpBlock('93.184.216.34')).toEqual({ blocked: false });
-    expect(redisMock.zrem).toHaveBeenCalledWith('auto_blocked_ips', '93.184.216.34');
+    expect(redisMock.zrem).not.toHaveBeenCalled();
+  });
+
+  it('keeps an automatic block that was renewed during expiry cleanup', async () => {
+    redisMock.zscore.mockResolvedValue(String(Date.now() / 1000 - 5));
+    redisMock.eval.mockResolvedValueOnce(String(Date.now() / 1000 + 59.5));
+    expect(await getIpBlock('93.184.216.34')).toEqual({
+      blocked: true, permanent: false, retryAfterSeconds: 60,
+    });
   });
 
   it('fails open when Redis is down', async () => {
@@ -107,16 +115,22 @@ describe('blockIp / unblockIp — one spelling, no self-lockout', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(getRedis).mockReturnValue(redisMock as never);
+    redisMock.get.mockResolvedValue(null);
+    redisMock.eval.mockResolvedValue(1);
     vi.mocked(prisma.blockedIp.findUnique).mockResolvedValue(null);
+    vi.mocked(prisma.blockedIp.findMany).mockResolvedValue([]);
     vi.mocked(prisma.blockedIp.create).mockImplementation((async ({ data }: { data: { ip: string } }) => ({
       id: 'b1', ip: data.ip, reason: null, blockedBy: 'admin-1', createdAt: new Date(),
     })) as never);
   });
 
   it('stores any spelling of an address in its canonical form, in the DB and in Redis', async () => {
+    vi.mocked(prisma.blockedIp.findMany).mockResolvedValueOnce([{ ip: '2001:db8::1' }] as never);
     const blocked = await blockIp('2001:0DB8:0000::0001', 'admin-1', undefined, ADMIN_IP);
     expect(blocked.ip).toBe('2001:db8::1');
-    expect(redisMock.sadd).toHaveBeenCalledWith('blocked_ips', '2001:db8::1');
+    expect(redisMock.eval).toHaveBeenCalledWith(
+      expect.any(String), 2, 'blocked_ips', 'blocked_ips:revision', '', expect.any(String), '2001:db8::1',
+    );
 
     await blockIp('::ffff:203.0.113.7', 'admin-1', undefined, ADMIN_IP);
     expect(vi.mocked(prisma.blockedIp.create).mock.calls[1]?.[0]).toMatchObject({ data: { ip: '203.0.113.7' } });
@@ -154,9 +168,27 @@ describe('blockIp / unblockIp — one spelling, no self-lockout', () => {
   it('unblocks by the canonical form, in the DB and both Redis lists', async () => {
     await unblockIp('2001:DB8::1');
     expect(prisma.blockedIp.deleteMany).toHaveBeenCalledWith({ where: { ip: '2001:db8::1' } });
-    expect(redisMock.srem).toHaveBeenCalledWith('blocked_ips', '2001:db8::1');
+    expect(redisMock.eval).toHaveBeenCalledWith(
+      expect.any(String), 2, 'blocked_ips', 'blocked_ips:revision', '', expect.any(String),
+    );
     expect(redisMock.zrem).toHaveBeenCalledWith('auto_blocked_ips', '2001:db8::1');
   });
+});
+
+it('reads MySQL again when another replica wins the block publication', async () => {
+  vi.clearAllMocks();
+  vi.mocked(getRedis).mockReturnValue(redisMock as never);
+  redisMock.get.mockResolvedValueOnce('previous').mockResolvedValueOnce('current');
+  redisMock.eval.mockResolvedValueOnce(0).mockResolvedValueOnce(1);
+  vi.mocked(prisma.blockedIp.findMany)
+    .mockResolvedValueOnce([{ ip: '198.51.100.72' }] as never)
+    .mockResolvedValueOnce([{ ip: '198.51.100.73' }] as never);
+
+  await syncBlockedIpsToRedis();
+
+  expect(redisMock.eval).toHaveBeenNthCalledWith(
+    2, expect.any(String), 2, 'blocked_ips', 'blocked_ips:revision', 'current', expect.any(String), '198.51.100.73',
+  );
 });
 
 describe('pruneExpiredAutoBlocks', () => {

@@ -1,9 +1,8 @@
 /**
  * Sending email through Resend.
  *
- * - A send gives up after 10 s. The Resend SDK calls fetch with no timeout, so
- *   a hung Resend used to hold the request that sends (forgot-password waits
- *   for it) open for Node's ~5 minute default. Callers catch and log failures.
+ * - A send gives up after 10 s. Callers catch and log failures. Recovery
+ *   runs in a background job and uses a provider deduplication key.
  * - Recipient addresses are logged masked ('an***@example.com'): enough to
  *   trace one email while debugging, never the full address in the logs.
  * - RESEND_BASE_URL (read by the SDK) points sends at a local stub in tests.
@@ -43,12 +42,14 @@ interface SendEmailOptions {
   to: string;
   subject: string;
   html: string;
+  idempotencyKey?: string;
 }
 
 class EmailTimeout extends Error {}
 
-export async function sendEmail({ to, subject, html }: SendEmailOptions): Promise<void> {
+export async function sendEmail({ to, subject, html, idempotencyKey }: SendEmailOptions): Promise<void> {
   const client = getResendClient();
+  const recipient = idempotencyKey ? {} : { to: maskEmail(to) };
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new EmailTimeout()), SEND_TIMEOUT_MS);
@@ -57,10 +58,12 @@ export async function sendEmail({ to, subject, html }: SendEmailOptions): Promis
   let result: Awaited<ReturnType<typeof client.emails.send>>;
   try {
     // The fetch may still finish in the background; we stop waiting for it.
-    result = await Promise.race([client.emails.send({ from: env.RESEND_FROM_EMAIL, to, subject, html }), timeout]);
+    const message = { from: env.RESEND_FROM_EMAIL, to, subject, html };
+    const delivery = idempotencyKey ? client.emails.send(message, { idempotencyKey }) : client.emails.send(message);
+    result = await Promise.race([delivery, timeout]);
   } catch (error) {
     if (error instanceof EmailTimeout) {
-      logger.error({ to: maskEmail(to), timeoutMs: SEND_TIMEOUT_MS }, '[EMAIL] Sending timed out');
+      logger.error({ ...recipient, timeoutMs: SEND_TIMEOUT_MS }, '[EMAIL] Sending timed out');
       throw new InternalError('Email send timed out');
     }
     throw error;
@@ -69,9 +72,9 @@ export async function sendEmail({ to, subject, html }: SendEmailOptions): Promis
   }
 
   if (result.error) {
-    logger.error({ emailError: result.error.message, to: maskEmail(to) }, '[EMAIL] Failed to send email');
+    logger.error(recipient, '[EMAIL] Failed to send email');
     throw new InternalError('Failed to send email');
   }
 
-  logger.info({ to: maskEmail(to) }, '[EMAIL] Email sent successfully');
+  logger.info(recipient, '[EMAIL] Email sent successfully');
 }

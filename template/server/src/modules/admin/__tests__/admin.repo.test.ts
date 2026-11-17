@@ -10,7 +10,7 @@ import { adminRepository } from '../admin.repo.js';
 vi.mock('@libs/prisma.js', () => ({
   prisma: {
     user: { findMany: vi.fn(), findUnique: vi.fn(), count: vi.fn(), updateMany: vi.fn() },
-    session: { findFirst: vi.fn() },
+    session: { findFirst: vi.fn(), deleteMany: vi.fn() },
   },
   isPrismaNotFound: (): boolean => false,
 }));
@@ -34,13 +34,30 @@ describe('adminRepository', () => {
     expect(vi.mocked(prisma.user.findMany).mock.calls[0]?.[0]?.where).toMatchObject({ deletedAt: { not: null } });
   });
 
+  it('searches for literal characters in name and email filters', async () => {
+    await adminRepository.getUsers({ ...list, search: '100%_complete' });
+    const contains = '100\\%\\_complete';
+    const where = { OR: [{ email: { contains } }, { firstName: { contains } }, { lastName: { contains } }] };
+    expect(prisma.user.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining(where) }));
+    expect(prisma.user.count).toHaveBeenCalledWith({ where: expect.objectContaining(where) });
+  });
+
   it('restore is one conditional update that touches only a deleted row', async () => {
     vi.mocked(prisma.user.updateMany).mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
-    await expect(adminRepository.restoreUser('u1')).resolves.toBe(true);
-    await expect(adminRepository.restoreUser('u1')).resolves.toBe(false);
+    await expect(adminRepository.restoreUser(prisma, 'u1')).resolves.toBe(true);
+    await expect(adminRepository.restoreUser(prisma, 'u1')).resolves.toBe(false);
     expect(prisma.user.updateMany).toHaveBeenCalledWith({
-      where: { id: 'u1', deletedAt: { not: null } },
+      where: { id: 'u1', deletedAt: { not: null }, purgeStartedAt: null },
       data: { deletedAt: null, isActive: true },
+    });
+  });
+
+  it('reports deletion only when the selected session is still live', async () => {
+    vi.mocked(prisma.session.deleteMany).mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+    await expect(adminRepository.deleteLiveSession(prisma, 's1')).resolves.toBe(true);
+    await expect(adminRepository.deleteLiveSession(prisma, 's1')).resolves.toBe(false);
+    expect(prisma.session.deleteMany).toHaveBeenCalledWith({
+      where: { id: 's1', expiresAt: { gt: expect.any(Date) } },
     });
   });
 

@@ -13,6 +13,7 @@ export const initialAuthState: IAuthState = {
   isAuthenticated: false,
   isInitializing: true,
   isLoggingOut: false,
+  logoutFailed: false,
 };
 
 const authSlice = createSlice({
@@ -24,20 +25,22 @@ const authSlice = createSlice({
       state.isAuthenticated = true;
       state.isInitializing = false;
       state.isLoggingOut = false;
+      state.logoutFailed = false;
     },
     setInitialized: (state) => {
       state.isInitializing = false;
     },
-    setLoggingOut: (state, action: PayloadAction<boolean>) => {
-      state.isLoggingOut = action.payload;
+    blockSession: () => ({
+      ...initialAuthState,
+      isInitializing: false,
+      isLoggingOut: true,
+    }),
+    markLogoutFailed: (state) => {
+      state.logoutFailed = true;
     },
-    logout: (state) => {
-      state.user = null;
-      state.isAuthenticated = false;
-      state.isLoggingOut = false;
-    },
+    logout: () => ({ ...initialAuthState, isInitializing: false }),
   },
 });
 
-export const { setUser, setInitialized, setLoggingOut, logout } = authSlice.actions;
+export const { setUser, setInitialized, blockSession, markLogoutFailed, logout } = authSlice.actions;
 export default authSlice.reducer;

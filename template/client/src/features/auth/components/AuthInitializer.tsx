@@ -1,7 +1,9 @@
 'use client';
 
 import type React from 'react';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
+import { flushSync } from 'react-dom';
+import { useQueryClient } from '@tanstack/react-query';
 
 import { usePathname } from 'next/navigation';
 
@@ -9,13 +11,14 @@ import { toast } from 'sonner';
 
 import { useAppDispatch, useAppSelector } from '@/store/hooks';
 import { useAppRouter } from '@/hooks/useAppRouter';
-import { onSessionEnded } from '@/lib/api/session-events';
+import { onPeerSessionChange, onSessionEnded, publishSessionChange } from '@/lib/api/session-events';
 import { ROUTES } from '@/lib/constants/routes';
 import { isErrorCode, isLimitError, ERROR_CODES } from '@/lib/utils/error';
 import { isAuthPath, isProtectedPath } from '@/lib/utils/paths';
+import { getSafeRedirectPath } from '@/lib/utils/security';
 import { hasSessionMarker } from '@/lib/utils/session-marker';
 import { useCurrentUser } from '../hooks/useCurrentUser';
-import { logout } from '../store/authSlice';
+import { clearSessionState, useSessionTransition } from '../hooks/useSessionTransition';
 
 const DEACTIVATED_MESSAGE = 'This account has been deactivated. Contact support if you think this is a mistake.';
 // One toast however many places notice the ban at once.
@@ -38,7 +41,30 @@ export const AuthInitializer = ({ children }: AuthInitializerProps): React.React
   const pathname = usePathname();
   const router = useAppRouter();
   const dispatch = useAppDispatch();
-  const { isLoggingOut } = useAppSelector((state) => state.auth);
+  const queries = useQueryClient();
+  const { signOut } = useSessionTransition();
+  const { isLoggingOut, logoutFailed } = useAppSelector((state) => state.auth);
+  const reloading = useRef(false);
+
+  useEffect(
+    () => onPeerSessionChange(() => {
+      if (reloading.current) return;
+      reloading.current = true;
+      // Remove the previous screen before requesting a fresh document.
+      flushSync(() => clearSessionState(dispatch, queries, true));
+      const { pathname: currentPath, search, hash } = window.location;
+      if (isProtectedPath(currentPath) && !hasSessionMarker()) {
+        const from = new URLSearchParams({ from: currentPath + search + hash });
+        window.location.replace(ROUTES.LOGIN + '?' + from);
+      } else if (isAuthPath(currentPath) && hasSessionMarker()) {
+        const from = new URLSearchParams(search).get('from');
+        window.location.replace(getSafeRedirectPath(from) ?? ROUTES.DASHBOARD);
+      } else {
+        window.location.reload();
+      }
+    }),
+    [dispatch, queries],
+  );
 
   // The API client reports a session that ended (expired, absent at start-up,
   // or the account banned mid-session; lib/api/session-events.ts). Clear the
@@ -46,10 +72,14 @@ export const AuthInitializer = ({ children }: AuthInitializerProps): React.React
   useEffect(
     () =>
       onSessionEnded((reason) => {
-        dispatch(logout());
+        clearSessionState(dispatch, queries, reason !== 'signed-out');
+        if (reason !== 'signed-out') publishSessionChange();
         if (reason === 'deactivated') toast.error(DEACTIVATED_MESSAGE, { id: DEACTIVATED_TOAST_ID });
+        if (reason === 'deactivated' || (reason === 'signed-out' && isProtectedPath(window.location.pathname))) {
+          window.location.replace(ROUTES.LOGIN);
+        }
       }),
-    [dispatch]
+    [dispatch, queries]
   );
 
   // Skip getMe() on auth pages, during logout, and whenever this browser holds
@@ -58,7 +88,7 @@ export const AuthInitializer = ({ children }: AuthInitializerProps): React.React
   // and window focus, enough on a shared IP to hit the refresh rate limit.
   // React Query handles deduping, refetch-on-focus, and invalidation —
   // any mutation that touches the current user (profile update, role change,
-  // avatar upload, email verification) should call:
+  // avatar upload) should call:
   //   queryClient.invalidateQueries({ queryKey: authKeys.me() })
   // to refresh Redux state automatically.
   const enabled = !isAuthPath(pathname) && !isLoggingOut && hasSessionMarker();
@@ -82,6 +112,14 @@ export const AuthInitializer = ({ children }: AuthInitializerProps): React.React
       router.push(ROUTES.LOGIN);
     }
   }, [error, pathname, router]);
+
+  if (isLoggingOut) {
+    return <main className="p-6" aria-live="polite">
+      {logoutFailed
+        ? <button type="button" onClick={() => void signOut()}>Sign-out failed. Retry sign-out</button>
+        : <p>Updating your session…</p>}
+    </main>;
+  }
 
   return <>{children}</>;
 };

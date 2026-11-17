@@ -35,7 +35,7 @@ const mockRedis = vi.hoisted(() => ({
   expire: vi.fn(),
   set: vi.fn(),
   get: vi.fn(),
-  getdel: vi.fn(),
+  eval: vi.fn(),
   del: vi.fn(),
 }));
 
@@ -55,6 +55,7 @@ describe('Auth Service', () => {
     vi.mocked(hashPassword).mockResolvedValue('dummy-hash');
     mockRedis.incr.mockResolvedValue(1);
     mockRedis.expire.mockResolvedValue(1);
+    mockRedis.eval.mockResolvedValue(0);
     mockRedis.set.mockResolvedValue('OK');
     mockRedis.del.mockResolvedValue(1);
     // refresh() requires the token's session to exist and be unexpired
@@ -192,6 +193,14 @@ describe('Auth Service', () => {
     });
   });
 
+  it('accepts a recovery request without looking up the account in the HTTP path', async () => {
+    vi.mocked(authRepo.findUserByEmail).mockResolvedValue(null);
+
+    await authService.forgotPassword('recovery@example.test');
+
+    expect(authRepo.findUserByEmail).not.toHaveBeenCalled();
+  });
+
   describe('login', () => {
     const validLoginInput = {
       email: 'test@example.com',
@@ -209,7 +218,7 @@ describe('Auth Service', () => {
       vi.mocked(authLib.signAccessToken).mockReturnValue(accessToken);
       vi.mocked(authLib.generateRefreshToken).mockReturnValue(refreshToken);
       vi.mocked(authLib.getRefreshTokenExpiresAt).mockReturnValue(expiresAt);
-      vi.mocked(sessionRepository.createSession).mockResolvedValue(testSession);
+      vi.mocked(authRepo.createLoginSession).mockResolvedValue(testSession);
       vi.mocked(authRepo.createRefreshToken).mockResolvedValue(testRefreshToken);
 
       // Act
@@ -218,16 +227,12 @@ describe('Auth Service', () => {
       // Assert
       expect(authRepo.findUserByEmail).toHaveBeenCalledWith(validLoginInput.email);
       expect(verifyPassword).toHaveBeenCalledWith(validLoginInput.password, testUsers.validUser.password);
-      expect(sessionRepository.createSession).toHaveBeenCalledWith({
+      expect(authRepo.createLoginSession).toHaveBeenCalledWith({
         userId: testUsers.validUser.id,
+        verifiedPasswordHash: testUsers.validUser.password,
+        refreshToken,
         deviceInfo: undefined,
         ipAddress: undefined,
-        expiresAt,
-      });
-      expect(authRepo.createRefreshToken).toHaveBeenCalledWith({
-        token: refreshToken,
-        userId: testUsers.validUser.id,
-        sessionId: testSession.id,
         expiresAt,
       });
       expect(result).toEqual({
@@ -385,7 +390,7 @@ describe('Auth Service', () => {
       vi.mocked(authLib.signAccessToken).mockReturnValue('access');
       vi.mocked(authLib.generateRefreshToken).mockReturnValue('refresh');
       vi.mocked(authLib.getRefreshTokenExpiresAt).mockReturnValue(expiresAt);
-      vi.mocked(sessionRepository.createSession).mockResolvedValue(testSession);
+      vi.mocked(authRepo.createLoginSession).mockResolvedValue(testSession);
       vi.mocked(authRepo.createRefreshToken).mockResolvedValue(testRefreshToken);
 
       // Act
@@ -474,7 +479,7 @@ describe('Auth Service', () => {
       vi.mocked(authLib.signAccessToken).mockReturnValue('access');
       vi.mocked(authLib.generateRefreshToken).mockReturnValue('refresh');
       vi.mocked(authLib.getRefreshTokenExpiresAt).mockReturnValue(expiresAt);
-      vi.mocked(sessionRepository.createSession).mockResolvedValue(testSession);
+      vi.mocked(authRepo.createLoginSession).mockResolvedValue(testSession);
       vi.mocked(authRepo.createRefreshToken).mockResolvedValue(testRefreshToken);
 
       // Act
@@ -490,279 +495,43 @@ describe('Auth Service', () => {
   });
 
   describe('refresh', () => {
-    const validRefreshToken = 'valid-refresh-token';
+    const token = 'valid-refresh-token';
 
-    it('should reject and delete a token whose session no longer exists', async () => {
-      // e.g. the session was force-expired by an admin or removed by the cleanup job
-      vi.mocked(authRepo.findRefreshToken).mockResolvedValue({
-        ...testRefreshToken,
-        sessionId: testSession.id,
-        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
-      });
-      vi.mocked(sessionRepository.getSessionById).mockResolvedValue(null);
-
-      await expect(authService.refresh(validRefreshToken)).rejects.toMatchObject({ code: 'SESSION_EXPIRED' });
-      expect(authRepo.deleteRefreshToken).toHaveBeenCalledWith(validRefreshToken);
-      expect(authRepo.rotateRefreshToken).not.toHaveBeenCalled();
+    it.each([
+      ['invalid', 'INVALID_REFRESH_TOKEN'],
+      ['expired-token', 'REFRESH_TOKEN_EXPIRED'],
+      ['expired-session', 'SESSION_EXPIRED'],
+      ['rotated', 'REFRESH_TOKEN_ROTATED'],
+    ] as const)('rejects a %s transaction outcome without issuing credentials', async (kind, code) => {
+      vi.mocked(authRepo.rotateRefreshToken).mockResolvedValue({ kind });
+      await expect(authService.refresh(token)).rejects.toMatchObject({ statusCode: 401, code });
       expect(authLib.signAccessToken).not.toHaveBeenCalled();
     });
 
-    it('should reject a token whose session has expired', async () => {
-      vi.mocked(authRepo.findRefreshToken).mockResolvedValue({
-        ...testRefreshToken,
-        sessionId: testSession.id,
-        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+    it('signs the access token from the committed session and role', async () => {
+      const claims = { userId: 'user', sessionId: 'session', role: 'USER' as const };
+      vi.mocked(authRepo.rotateRefreshToken).mockResolvedValue({ kind: 'issued', claims });
+      vi.mocked(authLib.generateRefreshToken).mockReturnValue('new-refresh');
+      vi.mocked(authLib.signAccessToken).mockReturnValue('new-access');
+
+      await expect(authService.refresh(token)).resolves.toEqual({
+        accessToken: 'new-access', refreshToken: 'new-refresh',
       });
-      vi.mocked(sessionRepository.getSessionById).mockResolvedValue({
-        ...testSession,
-        expiresAt: new Date(Date.now() - 1000),
-      });
-
-      await expect(authService.refresh(validRefreshToken)).rejects.toMatchObject({ code: 'SESSION_EXPIRED' });
-      expect(authRepo.rotateRefreshToken).not.toHaveBeenCalled();
-    });
-
-    it('should reject a legacy token that has no session at all', async () => {
-      vi.mocked(authRepo.findRefreshToken).mockResolvedValue({
-        ...testRefreshToken,
-        sessionId: null,
-        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
-      });
-
-      await expect(authService.refresh(validRefreshToken)).rejects.toMatchObject({ code: 'SESSION_EXPIRED' });
-    });
-
-    it('should successfully refresh tokens with valid refresh token', async () => {
-      // Arrange
-      const newAccessToken = 'new-access-token';
-      const newRefreshToken = 'new-refresh-token';
-      const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
-      const storedToken = {
-        ...testRefreshToken,
-        sessionId: testSession.id,
-        token: validRefreshToken,
-        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000), // expires in 1 day
-      };
-
-      vi.mocked(authRepo.findRefreshToken).mockResolvedValue(storedToken);
-      vi.mocked(authRepo.findUserById).mockResolvedValue(testUsers.validUser);
-      vi.mocked(authLib.signAccessToken).mockReturnValue(newAccessToken);
-      vi.mocked(authLib.generateRefreshToken).mockReturnValue(newRefreshToken);
-      vi.mocked(authLib.getRefreshTokenExpiresAt).mockReturnValue(expiresAt);
-      vi.mocked(authRepo.rotateRefreshToken).mockResolvedValue(true);
-
-      // Act
-      const result = await authService.refresh(validRefreshToken);
-
-      // Assert
-      expect(authRepo.findRefreshToken).toHaveBeenCalledWith(validRefreshToken);
-      expect(authRepo.findUserById).toHaveBeenCalledWith(storedToken.userId);
-      expect(authLib.signAccessToken).toHaveBeenCalledWith({
-        userId: testUsers.validUser.id,
-        role: testUsers.validUser.role,
-        sessionId: testSession.id,
-      });
-      expect(authRepo.rotateRefreshToken).toHaveBeenCalledWith(validRefreshToken, {
-        token: newRefreshToken,
-        userId: testUsers.validUser.id,
-        sessionId: testSession.id,
-        expiresAt,
-      });
-      expect(result).toEqual({
-        accessToken: newAccessToken,
-        refreshToken: newRefreshToken,
-      });
-    });
-
-    it('should throw UnauthorizedError if refresh token not found', async () => {
-      // Arrange
-      vi.mocked(authRepo.findRefreshToken).mockResolvedValue(null);
-
-      // Act & Assert
-      await expect(authService.refresh(validRefreshToken)).rejects.toThrow(UnauthorizedError);
-      await expect(authService.refresh(validRefreshToken)).rejects.toThrow('Invalid refresh token');
-    });
-
-    it('should throw UnauthorizedError if refresh token expired', async () => {
-      // Arrange
-      const expiredToken = {
-        ...testRefreshToken,
-        sessionId: testSession.id,
-        expiresAt: new Date(Date.now() - 1000), // expired 1 second ago
-      };
-      vi.mocked(authRepo.findRefreshToken).mockResolvedValue(expiredToken);
-      vi.mocked(authRepo.deleteRefreshToken).mockResolvedValue(undefined);
-
-      // Act & Assert
-      await expect(authService.refresh(validRefreshToken)).rejects.toThrow(UnauthorizedError);
-      await expect(authService.refresh(validRefreshToken)).rejects.toThrow('Refresh token expired');
-      expect(authRepo.deleteRefreshToken).toHaveBeenCalledWith(validRefreshToken);
-    });
-
-    it('should throw UnauthorizedError if user not found', async () => {
-      // Arrange
-      const storedToken = {
-        ...testRefreshToken,
-        sessionId: testSession.id,
-        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
-      };
-      vi.mocked(authRepo.findRefreshToken).mockResolvedValue(storedToken);
-      vi.mocked(authRepo.findUserById).mockResolvedValue(null);
-
-      // Act & Assert
-      await expect(authService.refresh(validRefreshToken)).rejects.toThrow(UnauthorizedError);
-      await expect(authService.refresh(validRefreshToken)).rejects.toThrow('User not found or disabled');
-    });
-
-    it('should refuse to refresh a banned account', async () => {
-      // Arrange
-      const storedToken = {
-        ...testRefreshToken,
-        sessionId: testSession.id,
-        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
-      };
-      vi.mocked(authRepo.findRefreshToken).mockResolvedValue(storedToken);
-      vi.mocked(authRepo.findUserById).mockResolvedValue(testUsers.inactiveUser);
-
-      // Act & Assert
-      await expect(authService.refresh(validRefreshToken)).rejects.toThrow(ForbiddenError);
-      await expect(authService.refresh(validRefreshToken)).rejects.toMatchObject({
-        code: 'ACCOUNT_DEACTIVATED',
-      });
-      expect(authLib.signAccessToken).not.toHaveBeenCalled();
-    });
-
-    it('a refresh whose token was rotated a moment ago by a parallel one is a lost race (cookies kept)', async () => {
-      vi.mocked(authRepo.findRefreshToken).mockResolvedValue(null);
-      mockRedis.exists.mockResolvedValue(1); // the winner's "just rotated" note
-      await expect(authService.refresh(validRefreshToken)).rejects.toMatchObject({
-        statusCode: 401,
-        code: 'REFRESH_TOKEN_ROTATED',
-      });
-      expect(mockRedis.exists).toHaveBeenCalledWith(expect.stringMatching(/^rt-rotated:[0-9a-f]{64}$/));
-    });
-
-    it('an unknown refresh token without that note is still INVALID_REFRESH_TOKEN', async () => {
-      vi.mocked(authRepo.findRefreshToken).mockResolvedValue(null);
-      mockRedis.exists.mockResolvedValue(0);
-      await expect(authService.refresh(validRefreshToken)).rejects.toMatchObject({ code: 'INVALID_REFRESH_TOKEN' });
-    });
-
-    it('notes the rotation (fingerprint key, 60 s) before rotating', async () => {
-      const storedToken = { ...testRefreshToken, sessionId: testSession.id, expiresAt: new Date(Date.now() + 86_400_000) };
-      vi.mocked(authRepo.findRefreshToken).mockResolvedValue(storedToken);
-      vi.mocked(authRepo.findUserById).mockResolvedValue(testUsers.validUser);
-      vi.mocked(authLib.signAccessToken).mockReturnValue('access');
-      vi.mocked(authLib.generateRefreshToken).mockReturnValue('refresh');
-      vi.mocked(authLib.getRefreshTokenExpiresAt).mockReturnValue(new Date());
-      vi.mocked(authRepo.rotateRefreshToken).mockResolvedValue(true);
-
-      await authService.refresh(validRefreshToken);
-
-      const note = mockRedis.set.mock.calls.find(([key]) => String(key).startsWith('rt-rotated:'));
-      expect(note).toEqual([expect.stringMatching(/^rt-rotated:[0-9a-f]{64}$/), '1', 'EX', 60]);
-      expect(String(note?.[0])).not.toContain(validRefreshToken);
-      expect(mockRedis.set.mock.invocationCallOrder[mockRedis.set.mock.calls.indexOf(note as never)]).toBeLessThan(
-        vi.mocked(authRepo.rotateRefreshToken).mock.invocationCallOrder[0] as number,
-      );
-    });
-
-    it('a refresh that loses a race with a parallel one is refused alone: nothing is revoked', async () => {
-      // Two tabs share the cookie and refresh at the same moment; the atomic
-      // rotation lets one win. The loser must get its own code (so the
-      // controller keeps the winner's cookies) and must NOT wipe the user's
-      // sessions: that used to sign the user out on every device.
-      const storedToken = {
-        ...testRefreshToken,
-        sessionId: testSession.id,
-        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
-      };
-      vi.mocked(authRepo.findRefreshToken).mockResolvedValue(storedToken);
-      vi.mocked(authRepo.findUserById).mockResolvedValue(testUsers.validUser);
-      vi.mocked(authLib.signAccessToken).mockReturnValue('access');
-      vi.mocked(authLib.generateRefreshToken).mockReturnValue('refresh');
-      vi.mocked(authLib.getRefreshTokenExpiresAt).mockReturnValue(new Date());
-      vi.mocked(authRepo.rotateRefreshToken).mockResolvedValue(false); // the parallel request rotated it first
-
-      await expect(authService.refresh(validRefreshToken)).rejects.toMatchObject({
-        statusCode: 401,
-        code: 'REFRESH_TOKEN_ROTATED',
-      });
-      expect(authRepo.deleteRefreshTokensByUserId).not.toHaveBeenCalled();
-      expect(sessionRepository.deleteAllUserSessions).not.toHaveBeenCalled();
-    });
-
-    it('should NOT revoke the token family on a successful rotation', async () => {
-      // Companion to the race test: nothing is revoked on a normal rotation either.
-      const storedToken = {
-        ...testRefreshToken,
-        sessionId: testSession.id,
-        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
-      };
-      vi.mocked(authRepo.findRefreshToken).mockResolvedValue(storedToken);
-      vi.mocked(authRepo.findUserById).mockResolvedValue(testUsers.validUser);
-      vi.mocked(authLib.signAccessToken).mockReturnValue('access');
-      vi.mocked(authLib.generateRefreshToken).mockReturnValue('refresh');
-      vi.mocked(authLib.getRefreshTokenExpiresAt).mockReturnValue(new Date());
-      vi.mocked(authRepo.rotateRefreshToken).mockResolvedValue(true);
-
-      // Act
-      await authService.refresh(validRefreshToken);
-
-      // Assert
-      expect(authRepo.deleteRefreshTokensByUserId).not.toHaveBeenCalled();
-      expect(sessionRepository.deleteAllUserSessions).not.toHaveBeenCalled();
+      expect(authLib.signAccessToken).toHaveBeenCalledWith(claims);
+      expect(mockRedis.set).not.toHaveBeenCalled();
     });
   });
 
   describe('logout', () => {
-    it('should delete refresh token and its linked session', async () => {
-      // Arrange
-      const refreshToken = 'valid-refresh-token';
-      const storedToken = {
-        ...testRefreshToken,
-        token: refreshToken,
-        sessionId: 'session-1',
-      };
-
-      vi.mocked(authRepo.findRefreshToken).mockResolvedValue(storedToken);
-      vi.mocked(authRepo.deleteRefreshToken).mockResolvedValue(undefined);
-      vi.mocked(sessionRepository.deleteSession).mockResolvedValue(undefined as never);
-
-      // Act
-      await authService.logout(refreshToken);
-
-      // Assert
-      expect(authRepo.findRefreshToken).toHaveBeenCalledWith(refreshToken);
-      expect(authRepo.deleteRefreshToken).toHaveBeenCalledWith(refreshToken);
-      expect(sessionRepository.deleteSession).toHaveBeenCalledWith('session-1');
+    it('passes a verified access session and lets the repository revoke it atomically', async () => {
+      const session = { userId: 'user', sessionId: 'session' };
+      await authService.logout('refresh', session);
+      expect(authRepo.revokeSession).toHaveBeenCalledWith('refresh', session);
     });
 
-    it('should not delete a session when the token has no sessionId', async () => {
-      // Arrange — testRefreshToken fixture has sessionId: null
-      const refreshToken = 'valid-refresh-token';
-      vi.mocked(authRepo.findRefreshToken).mockResolvedValue({
-        ...testRefreshToken,
-        token: refreshToken,
-      });
-      vi.mocked(authRepo.deleteRefreshToken).mockResolvedValue(undefined);
-
-      // Act
-      await authService.logout(refreshToken);
-
-      // Assert
-      expect(authRepo.deleteRefreshToken).toHaveBeenCalledWith(refreshToken);
-      expect(sessionRepository.deleteSession).not.toHaveBeenCalled();
-    });
-
-    it('should propagate unexpected repository errors', async () => {
-      // "Token already deleted" is handled gracefully inside the repo (P2025);
-      // anything else is a real failure and must reach the global error handler.
-      const refreshToken = 'valid-refresh-token';
-      vi.mocked(authRepo.findRefreshToken).mockRejectedValue(new Error('DB error'));
-
-      // Act & Assert
-      await expect(authService.logout(refreshToken)).rejects.toThrow('DB error');
+    it('propagates database failures so a failed logout cannot report success', async () => {
+      vi.mocked(authRepo.revokeSession).mockRejectedValueOnce(new Error('DB error'));
+      await expect(authService.logout('refresh')).rejects.toThrow('DB error');
     });
   });
 
@@ -785,7 +554,7 @@ describe('Auth Service', () => {
         statusCode: 503,
         code: 'SERVICE_UNAVAILABLE',
       });
-      expect(mockRedis.getdel).not.toHaveBeenCalled();
+      expect(mockRedis.get).not.toHaveBeenCalled();
     });
 
     it('forgotPassword still answers normally while Redis is connected (unknown email: no error)', async () => {
@@ -795,36 +564,30 @@ describe('Auth Service', () => {
   });
 
   describe('resetPassword', () => {
-    it('consumes the token in one step (GETDEL), changes the password and ends all sessions', async () => {
-      mockRedis.getdel.mockResolvedValue(testUsers.validUser.id);
+    it('commits recovery against the password observed before token consumption', async () => {
+      mockRedis.get.mockResolvedValue(testUsers.validUser.id);
+      mockRedis.eval.mockResolvedValue(1);
       vi.mocked(authRepo.findUserById).mockResolvedValue(testUsers.validUser);
       vi.mocked(hashPassword).mockResolvedValue('new-hash');
+      vi.mocked(authRepo.commitPasswordRecovery).mockResolvedValue(true);
 
       await authService.resetPassword('reset-token', 'New-Passw0rd-123!');
 
-      expect(mockRedis.getdel).toHaveBeenCalledTimes(1);
-      expect(mockRedis.get).not.toHaveBeenCalled();
-      expect(authRepo.updateUserPassword).toHaveBeenCalledWith(testUsers.validUser.id, 'new-hash');
-      expect(mockRedis.del).toHaveBeenCalledWith(`pw-reset-user:${testUsers.validUser.id}`);
-      expect(sessionRepository.deleteAllUserSessions).toHaveBeenCalledWith(testUsers.validUser.id);
-      expect(authRepo.deleteRefreshTokensByUserId).toHaveBeenCalledWith(testUsers.validUser.id);
+      expect(authRepo.commitPasswordRecovery).toHaveBeenCalledWith(
+        testUsers.validUser.id, testUsers.validUser.password, 'new-hash',
+      );
+      expect(mockRedis.del).not.toHaveBeenCalled();
     });
 
-    it('the same link used twice at once changes the password only once', async () => {
-      // Redis hands the token to the first GETDEL only.
-      mockRedis.getdel.mockResolvedValueOnce(testUsers.validUser.id).mockResolvedValueOnce(null);
+    it('keeps the password unchanged when the token store refuses consumption', async () => {
+      mockRedis.get.mockResolvedValue(testUsers.validUser.id);
+      mockRedis.eval.mockResolvedValue(0);
       vi.mocked(authRepo.findUserById).mockResolvedValue(testUsers.validUser);
-      vi.mocked(hashPassword).mockResolvedValue('new-hash');
 
-      const results = await Promise.allSettled([
-        authService.resetPassword('reset-token', 'New-Passw0rd-123!'),
-        authService.resetPassword('reset-token', 'New-Passw0rd-123!'),
-      ]);
-
-      expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
-      const rejected = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
-      expect(rejected.reason).toMatchObject({ statusCode: 400, code: 'INVALID_RESET_TOKEN' });
-      expect(authRepo.updateUserPassword).toHaveBeenCalledTimes(1);
+      await expect(authService.resetPassword('reset-token', 'New-Passw0rd-123!')).rejects.toMatchObject({
+        statusCode: 400, code: 'INVALID_RESET_TOKEN',
+      });
+      expect(authRepo.commitPasswordRecovery).not.toHaveBeenCalled();
     });
   });
 

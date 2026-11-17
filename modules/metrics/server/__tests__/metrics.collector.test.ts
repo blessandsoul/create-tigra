@@ -73,3 +73,25 @@ test('bounds labels and pending windows during storage failure', async () => {
   assert.deepEqual(written.map((row) => row.label), ['first', 'second', 'first']);
   assert.ok(collector.droppedSamples >= 4);
 });
+
+test('stops draining future writes after the shutdown signal aborts', async () => {
+  let now = start;
+  let finish!: () => void;
+  const firstWrite = new Promise<void>((resolve) => { finish = resolve; });
+  const calls: MetricBucket[][] = [];
+  const collector = new MetricCollector(async (rows) => {
+    calls.push(rows);
+    if (calls.length === 1) await firstWrite;
+  }, { clock: (): number => now, release: null });
+  collector.record('operation', 'first', 10);
+  now += windowMs;
+  void collector.flush();
+  collector.record('operation', 'second', 10);
+  const controller = new AbortController();
+  const closing = collector.close(controller.signal);
+  await Promise.resolve();
+  controller.abort();
+  finish();
+  await closing;
+  assert.equal(calls.length, 1);
+});

@@ -18,10 +18,9 @@
  *
  * ── Public files never change under the same name ──────────────────────────
  * Every new avatar gets a NEW random filename, so a URL always means the same
- * bytes. That is what lets app.ts serve /uploads with a one-year immutable
- * cache, and it keeps any cache keyed by URL (browsers, CDNs, the Next.js image
- * optimizer) from showing an old photo. Anything else stored in the public
- * tier must follow the same rule: new content, new name.
+ * bytes. Publishing under a fresh URL also lets replicas remove the previous
+ * file without touching its replacement. Other public assets use immutable
+ * caching and must follow the same rule: new content, new name.
  */
 
 import { randomBytes } from 'node:crypto';
@@ -31,6 +30,27 @@ import path from 'path';
 import { env } from '@config/env.js';
 import { logger } from '@libs/logger.js';
 import { InternalError } from '@shared/errors/errors.js';
+
+export interface AvatarFile {
+  userId: string;
+  filename: string;
+}
+
+export function avatarFileUrl({ userId, filename }: AvatarFile): string {
+  return `/uploads/users/${userId}/avatar/${filename}`;
+}
+
+function validAvatarFilename(filename: string): boolean {
+  return /^[\p{L}\p{N}_-][\p{L}\p{N}_.-]*\.webp$/u.test(filename);
+}
+
+/** Only accept the stored URL for an exact avatar file owned by this account. */
+export function avatarFileFromUrl(userId: string, url: string | null): AvatarFile | null {
+  if (!url) return null;
+  const filename = path.posix.basename(url);
+  const file = { userId, filename };
+  return validAvatarFilename(filename) && url === avatarFileUrl(file) ? file : null;
+}
 
 /** How uploadDirsOnContainerDisk looks at the disk (injectable for tests). */
 export interface DiskProbe {
@@ -131,72 +151,39 @@ class FileStorageService {
     return path.join(this.getUserDir(userId), 'avatar');
   }
 
-  /**
-   * Writes a NEW avatar file under a fresh random name and returns its URL.
-   *
-   * It never overwrites or deletes anything: the old avatar keeps serving until
-   * the database points at the new one, and the caller then removes exactly
-   * the file it replaced (see usersService.uploadAvatar). The name carries no
-   * personal data (no user name) and is unique per upload.
-   *
-   * @param userId - User's unique ID
-   * @param buffer - Optimized image buffer (always WebP)
-   * @returns Filename and public URL, e.g. /uploads/users/{userId}/avatar/avatar-3f9c0a1b2c3d4e5f.webp
-   */
-  async saveAvatar(userId: string, buffer: Buffer): Promise<{ filename: string; url: string }> {
+  allocateAvatar(userId: string): AvatarFile {
+    return { userId, filename: `avatar-${randomBytes(8).toString('hex')}.webp` };
+  }
+
+  /** Rename only a complete optimized image, on the same volume as its final URL. */
+  async publishAvatar(file: AvatarFile, buffer: Buffer): Promise<void> {
+    const { image, temporary, dir } = this.avatarPaths(file);
     try {
-      const avatarDir = this.getUserAvatarDir(userId);
-      await this.ensureDirectoryExists(avatarDir);
-
-      const filename = `avatar-${randomBytes(8).toString('hex')}.webp`;
-      await fs.writeFile(path.join(avatarDir, filename), buffer);
-
-      const url = `/uploads/users/${userId}/avatar/${filename}`;
-
-      logger.info({
-        msg: 'Avatar saved successfully',
-        userId,
-        filename,
-        fileSize: buffer.length,
-      });
-
-      return { filename, url };
+      await this.ensureDirectoryExists(dir);
+      await fs.writeFile(temporary, buffer, { flag: 'wx' });
+      await fs.rename(temporary, image);
     } catch (error) {
-      logger.error({ err: error, msg: 'Failed to save avatar', userId });
+      logger.error({ err: error, userId: file.userId, msg: 'Failed to publish avatar' });
       throw new InternalError('Failed to save avatar file', 'FILE_SAVE_FAILED');
     }
   }
 
-  /**
-   * Deletes a user's avatar directory and all contents
-   *
-   * @param userId - User's unique ID
-   * @throws InternalError if deletion fails
-   *
-   * @example
-   * ```typescript
-   * await fileStorageService.deleteAvatar(userId);
-   * ```
-   */
-  async deleteAvatar(userId: string): Promise<void> {
+  /** Only the queued file and its temporary sibling belong to this operation. */
+  async removeAvatarFile(file: AvatarFile): Promise<void> {
+    const { image, temporary, dir } = this.avatarPaths(file);
+    await fs.rm(image, { force: true });
+    await fs.rm(temporary, { force: true });
     try {
-      const avatarDir = this.getUserAvatarDir(userId);
-
-      // Check if directory exists
-      const exists = await this.directoryExists(avatarDir);
-      if (!exists) {
-        logger.info({ msg: 'Avatar directory does not exist, nothing to delete', userId });
-        return;
-      }
-
-      // Delete avatar directory and contents
-      await fs.rm(avatarDir, { recursive: true, force: true });
-
-      logger.info({ msg: 'Avatar deleted successfully', userId });
+      await fs.rmdir(dir);
     } catch (error) {
-      logger.error({ err: error, msg: 'Failed to delete avatar', userId });
-      throw new InternalError('Failed to delete avatar file', 'FILE_DELETE_FAILED');
+      if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
     }
+  }
+
+  private avatarPaths(file: AvatarFile): { image: string; temporary: string; dir: string } {
+    if (!validAvatarFilename(file.filename)) throw new Error('Invalid stored avatar filename');
+    const dir = this.getUserAvatarDir(file.userId);
+    return { dir, image: path.join(dir, file.filename), temporary: path.join(dir, `.${file.filename}.tmp`) };
   }
 
   /**
@@ -218,33 +205,15 @@ class FileStorageService {
   async deleteUserMedia(userId: string): Promise<void> {
     try {
       for (const dir of [this.getUserDir(userId), this.getUserPrivateDir(userId)]) {
-        if (await this.directoryExists(dir)) {
-          await fs.rm(dir, { recursive: true, force: true });
-        }
+        // force tolerates missing media. Other filesystem errors must reach
+        // the purge worker so it keeps the retry record in MySQL.
+        await fs.rm(dir, { recursive: true, force: true });
       }
 
       logger.info({ msg: 'User media deleted successfully', userId });
     } catch (error) {
       logger.error({ err: error, msg: 'Failed to delete user media', userId });
       throw new InternalError('Failed to delete user media', 'FILE_DELETE_FAILED');
-    }
-  }
-
-  /**
-   * Removes ONE avatar file of this user. Best effort: never throws, because it
-   * runs while cleaning up (the replaced file after a new upload, or the new
-   * file after a failed one). A miss is logged; the account purge removes any
-   * leftover with the whole folder.
-   *
-   * Only the basename is used, so whatever a stored URL says, the path stays
-   * inside this user's avatar folder.
-   */
-  async removeAvatarFile(userId: string, filename: string): Promise<void> {
-    const safeName = path.basename(filename);
-    try {
-      await fs.rm(path.join(this.getUserAvatarDir(userId), safeName), { force: true });
-    } catch (error) {
-      logger.error({ err: error, msg: 'Failed to remove avatar file', userId, filename: safeName });
     }
   }
 
@@ -256,21 +225,17 @@ class FileStorageService {
    * escape the user's private directory. This is a storage-side guard; the
    * files route applies its OWN validation + path-containment check on read.
    *
-   * @throws InternalError on an empty or unusable name
+   * Returns null for an unusable name so reads can answer 404.
    */
-  private sanitizePrivateFilename(filename: string): string {
+  private sanitizePrivateFilename(filename: string): string | null {
     // Reject obvious traversal/separator/null-byte input up front.
     if (!filename || filename.includes('\0') || filename.includes('/') || filename.includes('\\')) {
-      throw new InternalError('Invalid private filename', 'INVALID_FILENAME');
+      return null;
     }
     // Collapse to the basename and drop any leading dots so `..`/`.` can't slip
     // through; keep a conservative allowlist (letters, digits, . _ -).
     const base = path.basename(filename).replace(/^\.+/, '');
-    const cleaned = base.replace(/[^a-zA-Z0-9._-]/g, '');
-    if (!cleaned) {
-      throw new InternalError('Invalid private filename', 'INVALID_FILENAME');
-    }
-    return cleaned;
+    return base.replace(/[^a-zA-Z0-9._-]/g, '') || null;
   }
 
   /**
@@ -292,6 +257,7 @@ class FileStorageService {
   ): Promise<{ filename: string; path: string }> {
     try {
       const safeName = this.sanitizePrivateFilename(filename);
+      if (!safeName) throw new InternalError('Invalid private filename', 'INVALID_FILENAME');
       const userDir = this.getUserPrivateDir(userId);
       await this.ensureDirectoryExists(userDir);
 
@@ -323,11 +289,11 @@ class FileStorageService {
    *
    * @param userId - User's unique ID (the owner)
    * @param filename - File name within the user's private directory
-   * @returns Absolute file path under UPLOAD_PRIVATE_DIR/users/{userId}/
+   * @returns An owner-scoped absolute path, or null for an unusable name
    */
-  getPrivateFilePath(userId: string, filename: string): string {
+  getPrivateFilePath(userId: string, filename: string): string | null {
     const safeName = this.sanitizePrivateFilename(filename);
-    return path.join(this.getUserPrivateDir(userId), safeName);
+    return safeName ? path.join(this.getUserPrivateDir(userId), safeName) : null;
   }
 
   /**
@@ -343,22 +309,6 @@ class FileStorageService {
       // Directory doesn't exist, create it
       await fs.mkdir(dirPath, { recursive: true });
       logger.info({ msg: 'Created directory', dirPath });
-    }
-  }
-
-  /**
-   * Checks if a directory exists
-   *
-   * @param dirPath - Directory path
-   * @returns True if directory exists
-   * @private
-   */
-  private async directoryExists(dirPath: string): Promise<boolean> {
-    try {
-      const stats = await fs.stat(dirPath);
-      return stats.isDirectory();
-    } catch {
-      return false;
     }
   }
 

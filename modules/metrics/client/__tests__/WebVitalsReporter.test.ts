@@ -46,6 +46,7 @@ it('sends one anonymous measurement per vital and retains its document page grou
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'omit',
+      referrerPolicy: 'no-referrer',
       keepalive: true,
       body: '{"page":"home","samples":[{"kind":"lcp","value":160}]}',
     });

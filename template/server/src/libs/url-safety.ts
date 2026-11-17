@@ -43,7 +43,7 @@ export function redactUrl(url: string): string {
 
   // Drop the query string (and fragment) — may hold API keys or signed tokens —
   // and credentials in the authority (https://user:password@host/).
-  const noQuery = url.split(/[?#]/, 1)[0].replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]*@/i, '$1');
+  const noQuery = url.split(/[?#]/, 1)[0].replace(/^((?:[a-z][a-z0-9+.-]*:)?\/\/)[^/]*@/i, '$1');
 
   // Rewrite Telegram bot-token path segments. The token charset is [A-Za-z0-9_-]
   // plus the ':' separating bot-id from secret, e.g. 123456:AAH...
@@ -87,9 +87,15 @@ for (const [net, prefix] of [
   ['2001::', 23], // IETF protocol assignments (incl. Teredo)
   ['2001:db8::', 32], // documentation
   ['2002::', 16], // 6to4: embeds an IPv4 address
+  ['3fff::', 20], // documentation (RFC 9637)
   ['fec0::', 10], // site-local (deprecated)
   ['ff00::', 8], // multicast
 ] as const) NOT_PUBLIC.addSubnet(net, prefix, 'ipv6');
+
+// IANA's global unicast allocation. Special-purpose blocks inside it still
+// need the exclusions above. IPv4-mapped addresses are classified as IPv4.
+const IPV6_GLOBAL_UNICAST = new BlockList();
+IPV6_GLOBAL_UNICAST.addSubnet('2000::', 3, 'ipv6');
 
 /** Canonical address and its family, or undefined for anything that is not an IP literal. */
 function parse(addr: unknown): { ip: string; family: 'ipv4' | 'ipv6' } | undefined {
@@ -123,5 +129,7 @@ export function isPrivateOrReservedIp(addr: string): boolean {
 export function isForbiddenOutboundIp(addr: string): boolean {
   const parsed = parse(addr);
   if (!parsed) return true;
-  return INTERNAL.check(parsed.ip, parsed.family) || NOT_PUBLIC.check(parsed.ip, parsed.family);
+  return (parsed.family === 'ipv6' && !IPV6_GLOBAL_UNICAST.check(parsed.ip, 'ipv6'))
+    || INTERNAL.check(parsed.ip, parsed.family)
+    || NOT_PUBLIC.check(parsed.ip, parsed.family);
 }

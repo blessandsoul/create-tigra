@@ -3,12 +3,11 @@
 import { useMutation } from '@tanstack/react-query';
 import { toast } from 'sonner';
 
-import { useAppDispatch } from '@/store/hooks';
 import { useAppRouter } from '@/hooks/useAppRouter';
 import { getErrorMessage, isErrorCode, isLimitError, ERROR_CODES } from '@/lib/utils/error';
 import { ROUTES } from '@/lib/constants/routes';
 import { verificationService } from '../services/verification.service';
-import { setUser } from '../store/authSlice';
+import { useSessionTransition } from './useSessionTransition';
 
 interface UseSendVerificationReturn {
   sendVerification: (email: string) => void;
@@ -47,15 +46,13 @@ interface UseVerifyAccountReturn {
 }
 
 export const useVerifyAccount = (): UseVerifyAccountReturn => {
-  const dispatch = useAppDispatch();
   const router = useAppRouter();
+  const { completeSessionChange } = useSessionTransition();
 
   const mutation = useMutation({
     mutationFn: (token: string) => verificationService.verifyAccount(token),
-    onSuccess: (data) => {
-      dispatch(setUser(data.user));
-      toast.success('Account verified successfully!');
-      router.push(ROUTES.DASHBOARD);
+    onSuccess: () => {
+      completeSessionChange(ROUTES.DASHBOARD);
     },
     onError: (error: unknown) => {
       if (isLimitError(error)) return; // the global toast already says how long to wait

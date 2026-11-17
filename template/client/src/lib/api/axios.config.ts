@@ -1,10 +1,10 @@
-import axios from 'axios';
+import axios, { CanceledError } from 'axios';
 import { toast } from 'sonner';
 
 import type { InternalAxiosRequestConfig } from 'axios';
 
 import { hardRedirect } from '@/lib/api/hard-redirect';
-import { emitSessionEnded } from '@/lib/api/session-events';
+import { emitSessionEnded, sessionRevision } from '@/lib/api/session-events';
 import { API_ENDPOINTS } from '@/lib/constants/api-endpoints';
 import { ROUTES } from '@/lib/constants/routes';
 import { env } from '@/lib/env';
@@ -17,6 +17,8 @@ declare module 'axios' {
      * caller shows the message itself (the auth forms show it inline).
      */
     skipLimitToast?: boolean;
+    /** Session revision captured before the first send, including retries. */
+    sessionRevision?: string | null;
   }
 }
 
@@ -29,7 +31,12 @@ const apiClient = axios.create({
   withCredentials: true, // Send cookies with every request
 });
 
-// No request interceptor needed — cookies are sent automatically
+apiClient.interceptors.request.use((config) => {
+  const revision = sessionRevision();
+  if (config.sessionRevision === undefined) config.sessionRevision = revision;
+  if (config.sessionRevision !== revision) throw new CanceledError('Session changed');
+  return config;
+});
 
 let isRefreshing = false;
 let refreshTimestamp = 0;
@@ -83,6 +90,7 @@ let endingDeactivatedSession: Promise<void> | null = null;
  * Best effort: the user is signed out locally even if the logout call fails.
  */
 const endDeactivatedSession = (): Promise<void> => {
+  const revision = sessionRevision();
   endingDeactivatedSession ??= apiClient
     .post(API_ENDPOINTS.AUTH.LOGOUT)
     .then(
@@ -90,7 +98,7 @@ const endDeactivatedSession = (): Promise<void> => {
       () => undefined
     )
     .then(() => {
-      emitSessionEnded('deactivated');
+      if (revision === sessionRevision()) emitSessionEnded('deactivated');
     })
     .finally(() => {
       endingDeactivatedSession = null;
@@ -99,9 +107,15 @@ const endDeactivatedSession = (): Promise<void> => {
 };
 
 apiClient.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    if (response.config.sessionRevision !== sessionRevision()) throw new CanceledError('Session changed');
+    return response;
+  },
   async (error) => {
     const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean };
+    if (originalRequest && originalRequest.sessionRevision !== sessionRevision()) {
+      throw new CanceledError('Session changed');
+    }
 
     // "Slow down" answers (429 rate limit / login lock / email cap, 403 IP_BLOCKED):
     // tell the person once, with the wait time, and never treat them as an auth
@@ -161,13 +175,17 @@ apiClient.interceptors.response.use(
 
     try {
       // Refresh — cookie is sent automatically
-      await apiClient.post(API_ENDPOINTS.AUTH.REFRESH);
+      await apiClient.post(API_ENDPOINTS.AUTH.REFRESH, undefined, { sessionRevision: originalRequest.sessionRevision });
 
       processQueue(null);
 
       // Retry original request — new cookie is set automatically
       return apiClient(originalRequest);
     } catch (refreshError) {
+      if (originalRequest.sessionRevision !== sessionRevision()) {
+        processQueue(refreshError);
+        throw new CanceledError('Session changed');
+      }
       // Lost a race with another tab: both refreshed at once with the same
       // token, the other one won, and the server kept the cookies, so this
       // browser already holds the winner's fresh ones (401

@@ -1,3 +1,5 @@
+import { MAX_PAGE } from '@shared/schemas/pagination.schema.js';
+
 export function paginatedResponse<T>(
   message: string,
   items: T[],
@@ -19,7 +21,8 @@ export function paginatedResponse<T>(
     };
   };
 } {
-  const totalPages = Math.ceil(totalItems / limit);
+  // Report only the pages the API accepts. totalItems still counts every match.
+  const totalPages = Math.min(MAX_PAGE, Math.ceil(totalItems / limit));
   return {
     success: true as const,
     message,

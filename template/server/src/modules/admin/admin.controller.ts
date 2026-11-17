@@ -124,7 +124,7 @@ export async function updateUserStatus(
   const user = await adminService.toggleUserStatus(
     paramsParsed.userId,
     bodyParsed.isActive,
-    request.user.userId,
+    request.user,
   );
 
   const action = bodyParsed.isActive ? 'activated' : 'deactivated';
@@ -136,7 +136,7 @@ export async function restoreUser(
   reply: FastifyReply,
 ): Promise<void> {
   const parsed = parseInput(userIdParamsSchema, request.params);
-  const user = await adminService.restoreUser(parsed.userId);
+  const user = await adminService.restoreUser(parsed.userId, request.user);
   reply.send(successResponse('User restored successfully', user));
 }
 
@@ -151,7 +151,7 @@ export async function updateUserRole(
   const user = await adminService.changeUserRole(
     paramsParsed.userId,
     bodyParsed.role,
-    request.user.userId,
+    request.user,
   );
 
   reply.send(successResponse('User role updated successfully', user));
@@ -177,6 +177,6 @@ export async function forceExpireSession(
 ): Promise<void> {
   const parsed = parseInput(sessionIdParamsSchema, request.params);
 
-  await adminService.forceExpireSession(parsed.sessionId);
+  await adminService.forceExpireSession(parsed.sessionId, request.user);
   reply.send(successResponse('Session expired successfully', null));
 }

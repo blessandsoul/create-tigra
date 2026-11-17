@@ -6,13 +6,14 @@
 
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { usersService } from './users.service.js';
-import { validateImageFile, validateFileSize } from '@libs/storage/file-validator.js';
+import { validateFileSize } from '@libs/storage/file-validator.js';
 import { successResponse } from '@shared/responses/successResponse.js';
 import { clearAuthCookies } from '@libs/cookies.js';
 import { ChangePasswordSchema, AdminChangePasswordSchema, DeleteAccountSchema } from './users.schemas.js';
 import type { UpdateProfileInput } from './users.schemas.js';
 import type { AuthenticatedRequest } from '@shared/types/index.js';
 import { logger } from '@libs/logger.js';
+import { AppError } from '@shared/errors/AppError.js';
 import { BadRequestError } from '@shared/errors/errors.js';
 
 /**
@@ -32,22 +33,24 @@ class UsersController {
    * @param reply - Fastify reply
    */
   async uploadAvatar(request: AuthenticatedRequest, reply: FastifyReply): Promise<void> {
-    // Get uploaded file from multipart request
-    const data = await request.file();
-
-    if (!data) {
-      throw new BadRequestError('No file uploaded', 'NO_FILE');
+    let image: { buffer: Buffer; filename: string; mimetype: string } | undefined;
+    // The parser enforces the part, field and one-file caps throughout the form.
+    // Save only after it finishes so a limit after the image has the same effect
+    // as a limit before it. Only the bounded image buffer reaches the service.
+    for await (const part of request.parts()) {
+      if (part.type === 'field') {
+        if (part.fieldnameTruncated || part.valueTruncated) {
+          throw new AppError('MULTIPART_LIMIT', 'A form field exceeds the upload limit', 413);
+        }
+        continue;
+      }
+      const buffer = await part.toBuffer();
+      validateFileSize(buffer, part.file.truncated);
+      image = { buffer, filename: part.filename, mimetype: part.mimetype };
     }
 
-    // A file must be present. Its format is judged from the bytes later
-    // (imageOptimizerService); the browser-sent type and name are not trusted.
-    validateImageFile(data);
-
-    // Read file buffer
-    const buffer = await data.toBuffer();
-
-    // Validate file size, including a file the parser silently cut at the limit
-    validateFileSize(buffer, data.file.truncated);
+    if (request.raw.aborted) throw new BadRequestError('Avatar upload did not finish', 'INVALID_MULTIPART');
+    if (!image) throw new BadRequestError('No file uploaded', 'NO_FILE');
 
     // Get target user ID (set by resolveMe or resolveTargetUser middleware)
     const userId = request.targetUserId!;
@@ -55,13 +58,13 @@ class UsersController {
     logger.info({
       msg: 'Avatar upload request',
       userId,
-      filename: data.filename,
-      mimetype: data.mimetype,
-      size: buffer.length,
+      filename: image.filename,
+      mimetype: image.mimetype,
+      size: image.buffer.length,
     });
 
     // Call service to process and save avatar
-    const { avatarUrl } = await usersService.uploadAvatar(userId, buffer, data.filename);
+    const { avatarUrl } = await usersService.uploadAvatar(userId, image.buffer, image.filename, request.user);
 
     return reply.send(successResponse('Avatar uploaded successfully', { avatarUrl }));
   }
@@ -82,7 +85,7 @@ class UsersController {
     logger.info({ msg: 'Avatar delete request', userId });
 
     // Call service to delete avatar
-    await usersService.deleteAvatar(userId);
+    await usersService.deleteAvatar(userId, request.user);
 
     return reply.send(successResponse('Avatar deleted successfully', null));
   }
@@ -105,7 +108,7 @@ class UsersController {
 
     logger.info({ msg: 'Update profile request', userId });
 
-    const updatedUser = await usersService.updateProfile(userId, body);
+    const updatedUser = await usersService.updateProfile(userId, body, request.user);
 
     return reply.send(successResponse('Profile updated successfully', updatedUser));
   }
@@ -129,12 +132,12 @@ class UsersController {
     if (isAdminAction) {
       const parsed = AdminChangePasswordSchema.parse(request.body);
       logger.info({ msg: 'Admin change password request', targetUserId: userId, adminUserId: request.user.userId });
-      await usersService.changePassword(userId, parsed, true);
+      await usersService.changePassword(userId, parsed, request.user);
     } else {
       const parsed = ChangePasswordSchema.parse(request.body);
       logger.info({ msg: 'Change password request', userId });
       // Keep the device that asked signed in; every other session ends.
-      await usersService.changePassword(userId, parsed, false, request.user.sessionId);
+      await usersService.changePassword(userId, parsed, request.user);
     }
 
     return reply.send(successResponse('Password changed successfully', null));
@@ -158,11 +161,11 @@ class UsersController {
 
     if (isAdminAction) {
       logger.info({ msg: 'Admin delete account request', targetUserId: userId, adminUserId: request.user.userId });
-      await usersService.deleteAccount(userId, '', true);
+      await usersService.deleteAccount(userId, request.user);
     } else {
       const parsed = DeleteAccountSchema.parse(request.body);
       logger.info({ msg: 'Delete account request', userId });
-      await usersService.deleteAccount(userId, parsed.password, false);
+      await usersService.deleteAccount(userId, request.user, parsed.password);
     }
 
     // Only clear cookies if the user is deleting their OWN account

@@ -6,6 +6,7 @@ import { UnauthorizedError, ForbiddenError, BadRequestError } from '@shared/erro
 import { clearAuthCookies } from '@libs/cookies.js';
 import { assertAccountCanSignIn } from '@libs/account-status.js';
 import { parseDurationMs } from '@libs/duration.js';
+import { preventPrivateCaching } from '@libs/private-cache.js';
 import type { JwtPayload, UserRole } from '@shared/types/index.js';
 
 // Re-export so existing consumers of `parseDurationMs` from '@libs/auth.js'
@@ -37,15 +38,16 @@ export function generateRefreshToken(): string {
   return uuidv4();
 }
 
-export function getRefreshTokenExpiresAt(): Date {
+export function getRefreshTokenExpiresAt(now: Date = new Date()): Date {
   const ms = parseDurationMs(env.JWT_REFRESH_EXPIRY, 7 * 24 * 60 * 60 * 1000);
-  return new Date(Date.now() + ms);
+  return new Date(now.getTime() + ms);
 }
 
 export async function authenticate(
   request: FastifyRequest,
   reply: FastifyReply,
 ): Promise<void> {
+  preventPrivateCaching(reply);
   try {
     await request.jwtVerify();
   } catch {
@@ -112,13 +114,15 @@ export async function authenticate(
  */
 export async function optionalAuth(
   request: FastifyRequest,
-  _reply: FastifyReply,
+  reply: FastifyReply,
 ): Promise<void> {
   try {
     await request.jwtVerify();
   } catch {
     // Not authenticated — that's okay for optional auth
+    return;
   }
+  preventPrivateCaching(reply);
 }
 
 export function authorize(...roles: UserRole[]) {
@@ -134,6 +138,36 @@ export function authorize(...roles: UserRole[]) {
       throw new ForbiddenError('Insufficient permissions');
     }
   };
+}
+
+type AdminAuthorization = { allowed: true } | { allowed: false; error: unknown };
+const adminAuthorization = new WeakMap<FastifyRequest, AdminAuthorization>();
+
+/** A request qualifies only after the admin scope verifies its live session and current role. */
+export function isAuthorizedAdminRequest(request: FastifyRequest): boolean {
+  return adminAuthorization.get(request)?.allowed === true;
+}
+
+/** Install only inside the admin route plugin, including its optional routes. */
+export function registerAdminAuthorization(app: FastifyInstance): void {
+  const requireAdmin = authorize('ADMIN');
+  // Scoped onRequest hooks run before route-level rate limiting. Save failures
+  // until preValidation so denied requests still go through the existing quota.
+  app.addHook('onRequest', async (request, reply) => {
+    try {
+      await authenticate(request, reply);
+      await requireAdmin(request, reply);
+      adminAuthorization.set(request, { allowed: true });
+    } catch (error) {
+      adminAuthorization.set(request, { allowed: false, error });
+    }
+  });
+
+  app.addHook('preValidation', async (request) => {
+    const decision = adminAuthorization.get(request);
+    if (!decision) throw new UnauthorizedError('Authentication required');
+    if (!decision.allowed) throw decision.error;
+  });
 }
 
 /**

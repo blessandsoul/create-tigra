@@ -1,4 +1,5 @@
 import Fastify, { type FastifyInstance, type FastifyRequest, type RouteOptions } from 'fastify';
+import { relative, sep } from 'node:path';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import cookie from '@fastify/cookie';
@@ -143,15 +144,23 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   // auth-gated, owner-scoped route GET /api/v1/files/:filename (filesRoutes).
   // Serving UPLOAD_PUBLIC_DIR at prefix '/uploads/' puts avatars at
   // /uploads/users/{id}/avatar/avatar-<hex>.webp.
-  // Cached for a year, immutable: a public file never changes under its name
-  // (every new avatar gets a new random name, see file-storage.service.ts), so
-  // browsers and CDNs never need to re-check it. Anything else written to the
-  // public tier must follow the same rule.
+  // Other public assets use immutable names. Avatars are user-removable, so
+  // browsers and CDNs must fetch them again each time they are requested.
+  const publicUploadDir = fileStorageService.getPublicDir();
   await app.register(fastifyStatic, {
-    root: fileStorageService.getPublicDir(),
+    root: publicUploadDir,
     prefix: '/uploads/',
+    dotfiles: 'ignore', // Partially written avatar files stay behind a dot filename.
     maxAge: 365 * 24 * 60 * 60 * 1000, // ms
     immutable: true,
+    setHeaders(reply, servedPath): void {
+      // Match the directory so legacy filenames use the same policy. Windows
+      // can serve alternate casing for the same on-disk directory.
+      const parts = relative(publicUploadDir, servedPath).split(sep);
+      if (parts.length === 4 && parts[0]?.toLowerCase() === 'users' && parts[2]?.toLowerCase() === 'avatar') {
+        reply.header('Cache-Control', 'no-store');
+      }
+    },
   });
 
   // --- Sync permanent IP blocks from DB to Redis ---

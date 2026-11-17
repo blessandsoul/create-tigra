@@ -61,3 +61,69 @@ but do not count on it.
 
 The fix for later: build the libvips stage once into a base image in a registry (it needs CI to publish it) and
 start both Dockerfiles from it. Until then, deploy when the server is quiet if its other apps are sensitive to load.
+
+## Password recovery
+
+The API accepts recovery requests into Redis. API replicas share the stream and
+resume pending jobs after a restart, provided Redis retains its data. Keep the
+JWT secret and email configuration consistent across replicas so a retried job
+uses the same link and delivery key. The worker discards jobs older than five
+minutes and retries a failed or abandoned delivery once. Redis unavailability
+or a full queue returns the same 503 for any address.
+
+When adopting this change in an existing app, switch the recovery routes over
+to the new version together. Existing unexpired links whose fingerprints still
+match their current pointer remain usable.
+
+## Admin account changes
+
+Upgrade all API replicas and the `make-admin` command in the same release.
+They share a MySQL transaction policy for account changes. The last-admin
+check counts only accounts that can sign in under the current verification
+setting. A new installation can still bootstrap its first admin with
+`make-admin`.
+
+## Session rotation and cookie scope
+
+New projects create `retired_refresh_tokens` in their initial schema. For an existing
+project, copy `prisma/retrofits/20261116000000_retired_refresh_tokens` into its
+`prisma/migrations` directory and merge the Prisma model before generating the
+client. Run `prisma migrate deploy` ahead of the server rollout. Keep the applied
+initial migration from that project. The new table accepts the existing sessions
+as they rotate. Finish the API rollout together so every replica records rotations.
+
+When changing `COOKIE_DOMAIN`, set `COOKIE_LEGACY_DOMAINS` to the comma-separated
+previous scopes. The API can clear a cookie from a scope that matches its own
+hostname. For a move to an unrelated site, clear cookies from the former API
+origin and revoke its server-side sessions during the cutover.
+
+## Authenticated API caching
+
+Authenticated API responses and auth endpoints use `Cache-Control: private,
+no-store`. Configure fronting caches to honor these headers and clear any
+previously cached account responses during rollout.
+
+## Profile and avatar writes
+
+API replicas serving the same avatars must share the public upload volume.
+Avatar responses use `Cache-Control: no-store` so later requests see replacements
+and deletions. Configure the CDN to honor this policy for the avatar path.
+Serve avatars directly or use `unoptimized` on Next.js images for avatars to
+bypass the image optimizer's cache. Shared caches holding copies from the
+former one-year policy can be purged during rollout. Previously cached browser
+copies can remain fresh until their original cache entry expires or is evicted.
+For existing apps, copy `prisma/retrofits/20261116000100_avatar_cleanup`
+into the project's `prisma/migrations` directory and merge the Prisma
+model. Apply the forward migration before switching replicas together.
+The new job retries detached avatar files when storage is temporarily
+unavailable. Existing avatar URLs are kept.
+
+## Deleted account purge
+
+Copy `prisma/retrofits/20261117000000_account_purge` into the migration history of
+an existing app, add the Prisma field, and apply the migration before running
+the new server. New scaffolds create the column in their initial migration.
+Stop the old replicas before enabling the new purge and restore writers. They
+must all honor the claim before a worker deletes retained media. A claimed
+account stays eligible for purge retry when storage is unavailable, and its
+restore endpoint returns `409 USER_PURGE_IN_PROGRESS` until removal.

@@ -73,8 +73,8 @@ export interface RequestLineParts {
 /**
  * The URL without its query string or fragment. Queries carry search terms,
  * email addresses and the like (`/admin/users?search=jane@example.com`), and
- * links in emails carry tokens, so no request log keeps them; route params
- * stay (they are ids, not secrets).
+ * links in emails carry tokens. Request logs use registered route templates
+ * so submitted path segments stay out of the log as well.
  */
 export function requestPath(url: string): string {
   const end = url.search(/[?#]/);
@@ -149,7 +149,7 @@ export function logRequestLine(
   const statusCode = reply.statusCode;
   const parts: RequestLineParts = {
     method: request.method,
-    url: request.url,
+    url: request.routeOptions.url ?? '(unmatched)',
     statusCode,
     statusMessage: reply.raw.statusMessage || '',
     durationMs: request.startTime ? Date.now() - request.startTime : 0,
