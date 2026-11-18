@@ -1,6 +1,6 @@
 /**
- * How the visitor last interacted with the page, kept on `<html data-input="pointer" | "keyboard">`, so focus rings
- * show only for keyboard users (globals.css "Focus rings").
+ * How the visitor last interacted with the page, kept on `<html data-input="pointer" | "keyboard">`.
+ * The shared focus policy uses this for navigation controls. Text entry keeps its outline in either mode.
  *
  * Why the browser's own `:focus-visible` is not enough: Radix menus and selects cancel the default of the mouse press
  * on their trigger and then move focus by script (into the menu, then to the item under the pointer). Chrome then has

@@ -3,6 +3,10 @@
 A generated project never changes after it is created: these notes say what new projects get. To bring an older
 project along, port the changes you need; the guides in [docs/](docs/) cover the ones that need care.
 
+## 5.0.2 (2026-11-18)
+
+- Give new apps a shared 1px inset focus outline. Keyboard navigation shows the outline from the first frame, and text fields also show it after a click or tap. Adjust the width and style in `client/src/app/globals.css`.
+
 ## 5.0.1 (2026-11-17)
 
 - Pin Next.js and eslint-config-next to 16.4.6 in new projects. This includes the [security fixes released in Next.js 16.4.5](https://github.com/vercel/next.js/releases/tag/v16.4.5).

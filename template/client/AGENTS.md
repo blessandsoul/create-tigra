@@ -14,6 +14,8 @@
 - `src/lib/constants/routes.ts` and `api-endpoints.ts` own application and API paths. `PROTECTED_PATHS` and `AUTH_PATHS` there are the one list each that the proxy and `AuthInitializer` use, matched by whole path segments (`src/lib/utils/paths.ts`): add your protected areas there.
 - The start-up "who am I" check runs only when the browser holds the server's `auth_session` marker (`src/lib/utils/session-marker.ts`), so anonymous visitors make no API calls.
 - `src/styles/themes/default.css` owns color values. Components use semantic Tailwind tokens; do not hardcode palette values or create competing theme variables.
+- Components inherit the inset focus outline from `src/app/globals.css`. Adjust its shared width and style there and keep individual components free of custom focus rings, shadows, and widths. Preserve keyboard focus when adding interactive controls.
+- For a compound control with one visible surface, add `data-focus-surface` to the wrapper and `data-focus-delegate` to its existing focusable direct child. The wrapper draws the outline while the child keeps its normal tab stop. Menu and option rows use their own focus highlight.
 - If a `next/font` CSS variable is referenced by a token declared on `:root`, apply that font's generated variable class to `<html>`. Never attach it only to `<body>`, where it cannot resolve the root-scoped token.
 - `src/proxy.ts` (Next 16's name for middleware) is the single source of truth for security headers and nonce-based CSP. Do not add a second CSP in `next.config.ts`.
 

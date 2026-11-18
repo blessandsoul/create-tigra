@@ -29,11 +29,8 @@
 
 @custom-variant dark (&:is(.dark *));
 
-/* Focus rings are for keyboard users. Tailwind's own focus-visible variant is replaced so that every `focus-visible:`
- * utility (rings, borders) stays off while the page is in pointer mode (`<html data-input>`, set by
- * lib/input-modality.ts). Text fields keep their focus look in every mode: it shows where the visitor is typing.
- * Static selection rings (a plain `ring-2`) are untouched; see "Focus rings" at the end of this file for plain-CSS
- * outlines. */
+/* Keep the modality distinction for Tailwind focus utilities that change other affordances, such as text or
+ * backgrounds. The focus outline itself is shared below. */
 @custom-variant focus-visible (&:focus-visible:where(:not([data-input='pointer'] *), textarea, select, [contenteditable]:not([contenteditable='false']), input:not([type='button'], [type='submit'], [type='reset'], [type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color'], [type='image'])));
 
 @theme inline {
@@ -113,41 +110,67 @@
   }
 }
 
-/* Focus rings. Radix menus and selects move focus by script after a mouse click, and Chrome then reports
- * `:focus-visible`, so keyboard-only rings appeared for mouse users. In pointer mode (lib/input-modality.ts) no focused
- * element draws an outline, except text fields. Unlayered and !important on purpose: it must beat Tailwind's layered
- * utilities and any CSS module's `:focus-visible { outline }`. Keyboard mode always shows focus (WCAG 2.4.7), in the
- * one style defined below. */
-html[data-input='pointer'] :focus:not(textarea, select, [contenteditable]:not([contenteditable='false']), input:not([type='button'], [type='submit'], [type='reset'], [type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color'], [type='image'])) {
-  outline: none !important;
+/* Focus outline. Adjust its width and style here. The inset follows the width. */
+:root { --tigra-focus-width: 1px; --tigra-focus-style: solid; }
+
+/* Set geometry and ink before focus so transition-all cannot interpolate from the browser's outside outline.
+ * Focus changes only outline-style. Keep these rules outside Tailwind's layers to own the browser outline. */
+:where(a[href], button, input, select, textarea, summary, [tabindex]:not([tabindex='-1']), [contenteditable], [data-focus-surface]) {
+  --tigra-focus-ink: var(--ring, currentColor);
+  --tigra-focus-clearance: 0px;
+  outline-width: var(--tigra-focus-width) !important;
+  outline-offset: calc(0px - var(--tigra-focus-width) - var(--tigra-focus-clearance)) !important;
+  outline-color: var(--tigra-focus-ink) !important;
+  outline-style: none !important;
+
+  @media (forced-colors: active) {
+    outline-color: Highlight !important;
+  }
 }
 
-/* Keyboard focus: one style everywhere. A 1px accent line drawn exactly on the element's edge (it covers a 1px border,
- * or hugs a borderless edge) and a faint accent tint painted under the content (an inset shadow, so backgrounds and
- * images stay). Nothing grows outside the element. Replaces the browser's default ring and the UI kit's
- * `focus-visible:ring-*` rings while the keyboard is in use.
- * Not here: text fields (their border turns accent, components/ui/input.tsx), menu items and select options (their highlight is the focus), and
- * focus targets that are not tab stops (tabindex -1: a main region after a skip link, menus, dialogs).
- * `transparent` comes first in the color-mix() on purpose: Tailwind's build copies the first colour into a fallback for
- * browsers without color-mix(), so those get no tint (just the edge) instead of a control filled with the accent. */
-html[data-input='keyboard'] :focus-visible:not(textarea, select, [contenteditable]:not([contenteditable='false']), input:not([type='button'], [type='submit'], [type='reset'], [type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color'], [type='image']), [role='menuitem'], [role='menuitemcheckbox'], [role='menuitemradio'], [role='option'], [tabindex='-1']) {
-  outline: 1px solid var(--ring) !important;
-  outline-offset: -1px !important;
-  box-shadow: inset 0 0 0 100vmax color-mix(in srgb, transparent 92%, var(--ring)) !important;
+/* Use the ink that already contrasts with a filled surface. Error fields reserve a pixel so their border still
+ * shows when the outline appears. On a compound field, the designated direct child supplies the error state. */
+:where(a[href], button, [tabindex]):where(.bg-primary, .bg-destructive) {
+  --tigra-focus-ink: currentColor;
 }
 
-/* Filled controls (primary and destructive buttons, hand-styled `bg-primary` / `bg-destructive` links and buttons;
- * shadcn checkboxes and switches once added): the primary fill is the ring colour, so the edge alone would vanish, and
- * a tint does not show on a strong fill. They keep the edge above and get a 1px page-coloured line just inside it,
- * which reads on any fill. Same specificity as the rule above, so it must stay after it. */
-html[data-input='keyboard'] :is([data-slot='button'][data-variant='default'], [data-slot='button'][data-variant='destructive'], .bg-primary, .bg-destructive, [data-slot='checkbox'][data-state='checked'], [data-slot='switch'][data-state='checked']):focus-visible {
-  box-shadow: inset 0 0 0 2px var(--background) !important;
+:where([data-slot='checkbox'], [data-slot='switch']):where([data-state='checked']) {
+  --tigra-focus-ink: var(--primary-foreground, currentColor);
 }
 
-/* Text fields show focus on their own border (accent, components/ui/input.tsx), for mouse and keyboard alike. An
- * invalid field's border stays red with or without focus, so a focused one also gets a faint red tint inside;
- * otherwise a keyboard user could not see which field with an error they are in. `transparent` first for the same
- * fallback reason as above. */
-:is(textarea, select, input:not([type='button'], [type='submit'], [type='reset'], [type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color'], [type='image']))[aria-invalid='true']:focus-visible {
-  box-shadow: inset 0 0 0 100vmax color-mix(in srgb, transparent 92%, var(--destructive)) !important;
+:where([aria-invalid='true'], [data-focus-surface]:has(> [data-focus-delegate][aria-invalid='true'])) {
+  --tigra-focus-ink: var(--foreground, currentColor);
+  --tigra-focus-clearance: 1px;
+}
+
+/* Keep text entry visible after a pointer press. Other controls use the tracker because Radix can move pointer
+ * focus by script and still match :focus-visible. Menu and option rows keep their own highlight. */
+:is(
+  :focus:where(textarea, select, [contenteditable]:not([contenteditable='false']),
+    input:not([type='button'], [type='submit'], [type='reset'], [type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color'], [type='image'])),
+  html:not([data-input='pointer']) :focus-visible:where(a[href], button, input, select, textarea, summary,
+    [tabindex]:not([tabindex='-1']), [contenteditable]:not([contenteditable='false']))
+):not(:where([data-focus-surface] > [data-focus-delegate], [role='menuitem'], [role='menuitemcheckbox'], [role='menuitemradio'], [role='option'])) {
+  outline-style: var(--tigra-focus-style) !important;
+}
+
+/* Radix options are programmatic tab stops. Their highlight replaces the browser outline. */
+:where([role='menuitem'], [role='menuitemcheckbox'], [role='menuitemradio'], [role='option']):focus {
+  outline-style: none !important;
+}
+
+/* A direct child delegates the outline to its visible surface while keeping its original tab stop. */
+[data-focus-surface]:has(> [data-focus-delegate]:focus:where(textarea, select, [contenteditable]:not([contenteditable='false']),
+  input:not([type='button'], [type='submit'], [type='reset'], [type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color'], [type='image']))),
+html:not([data-input='pointer']) [data-focus-surface]:has(> [data-focus-delegate]:focus-visible) {
+  outline-style: var(--tigra-focus-style) !important;
+}
+
+/* Forced colors replace custom backgrounds. Give the existing row highlight the system selection colors. */
+@media (forced-colors: active) {
+  :where([role='menuitem'], [role='menuitemcheckbox'], [role='menuitemradio'], [role='option']):is(:focus, [data-highlighted]) {
+    forced-color-adjust: none;
+    background-color: Highlight;
+    color: HighlightText;
+  }
 }
