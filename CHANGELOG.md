@@ -3,6 +3,14 @@
 A generated project never changes after it is created: these notes say what new projects get. To bring an older
 project along, port the changes you need; the guides in [docs/](docs/) cover the ones that need care.
 
+## 5.0.3 (2026-11-27)
+
+- New projects' `AGENTS.md` has a plain Project facts section. It used to name the maintainer's private tools.
+- The guide `create-tigra add diagnostics` installs (`server/docs/diagnostics.md`) reads the diagnostics view with plain
+  SQL from any read-only MySQL client, instead of the maintainer's private tooling.
+- The repository is ready for contributions: `CONTRIBUTING.md`, `SECURITY.md` (private vulnerability reporting), issue
+  and pull request templates and `CODEOWNERS`. The old Claude Code archive left the repository.
+
 ## 5.0.2 (2026-11-18)
 
 - Give new apps a shared 1px inset focus outline. Keyboard navigation shows the outline from the first frame, and text fields also show it after a click or tap. Adjust the width and style in `client/src/app/globals.css`.
