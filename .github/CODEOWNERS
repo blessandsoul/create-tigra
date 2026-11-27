@@ -1,0 +1,4 @@
+# Every change is reviewed by the maintainer. With branch protection's "require review from code owners", a pull
+# request cannot merge without this review. Dependencies, lockfiles, Dockerfiles and workflows reach every project
+# generated from this template, so they always get a close look.
+* @blessandsoul

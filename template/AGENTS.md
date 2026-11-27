@@ -25,14 +25,14 @@ Every implementation change MUST include a human-readability pass. Add or update
 <!-- project-facts:start -->
 ## Project facts
 
-> Maintained by the `seed-project-facts` skill: run it once to fill the TODOs. This section is the source of truth for this project: keep it true. If your work changes any line (deployment, URLs, hosting, databases, Redis, integrations, rules), update it and the seed-plugins registry row in the same change. If it conflicts with reality, trust reality, fix it, and tell Tornike. No secrets here.
+> Fill in the TODOs once. This section is where people and agents look first, so keep it true: when your work changes a line (deployment, URLs, hosting, databases, Redis, integrations, rules), update it in the same change. If it conflicts with reality, trust reality and fix it. No secrets here.
 
 - **Name:** {{PROJECT_NAME}}
 - **Purpose:** TODO
 - **Production:** TODO (client URL / server URL, or "not deployed")
-- **Hosting:** TODO (Coolify instance, or none)
-- **Local MySQL:** `{{DATABASE_NAME}}` on TODO (central-mysql | per-project container)
-- **Production MySQL:** TODO (`db` on shared MySQL on <instance> | dedicated Coolify MySQL | none)
+- **Hosting:** TODO (e.g. a Coolify server, or none)
+- **Local MySQL:** `{{DATABASE_NAME}}` (server/docker-compose.yml)
+- **Production MySQL:** TODO (database name and where it runs, or none)
 - **Redis:** TODO (local yes/no / production yes/no)
 - **Talks to:** TODO
 - **Special rules:** none

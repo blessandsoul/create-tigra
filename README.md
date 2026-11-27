@@ -23,6 +23,7 @@ secrets in its git-ignored `.env` files.
 - [Adding a module later](#adding-a-module-later)
 - [Documentation](#documentation)
 - [Upgrading from 3.x](#upgrading-from-3x)
+- [Contributing](#contributing)
 
 ## What you get
 
@@ -298,6 +299,8 @@ In every generated project:
 In this repository:
 
 - [CHANGELOG.md](CHANGELOG.md): what changed in each release.
+- [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md): how to contribute, and how to report a
+  vulnerability privately.
 - [Client IP behind proxies and Cloudflare](docs/client-ip-behind-proxies.md): how the visitor address is verified,
   and how to port it to an older project.
 - [Account ban vs email verification](docs/account-ban-vs-email-verification.md) and
@@ -313,6 +316,15 @@ A generated project never updates itself: it is your code from the moment it is 
 template (sessions, rate limits, uploads, the admin API, jobs, health checks, tests, the Docker images, the agent
 rules and the client). [CHANGELOG.md](CHANGELOG.md) lists every change by area; the guides in `docs/` show how to port
 the ones that need care. New projects need Node 24 and npm 11.19+ (the 3.3.0 images ran Node 20).
+
+## Contributing
+
+Contributions of every kind are welcome: bug fixes, modules, core features, docs, tests and ideas. Every pull
+request is reviewed. For a bigger change, open an issue first so we agree on the approach before you build it. The
+template takes no UI pages, since every app designs its own screens. [CONTRIBUTING.md](CONTRIBUTING.md) explains how
+to test a change on freshly generated projects.
+
+Found a vulnerability? Report it privately as described in [SECURITY.md](SECURITY.md), never as a public issue.
 
 ## License
 

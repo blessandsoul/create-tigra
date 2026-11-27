@@ -1,4 +1,6 @@
-# create-tigra Codex instructions
+# create-tigra agent instructions
+
+Rules for agents (and people) changing create-tigra itself. How to test a change and open a pull request: `CONTRIBUTING.md`.
 
 ## MUST FOLLOW — comment important code
 
@@ -12,7 +14,7 @@ Every implementation change MUST include a human-readability pass. Add or update
 - `template/.agents/skills/` contains Codex-native repository skills copied into every generated application. Keep vendored licenses and source provenance with third-party skills.
 - `modules/` contains optional feature payloads and `lib/patchers/` applies them to generated projects.
 - Generated apps have an independent Next.js client and Fastify server. The server owns authorization, business rules, and security validation; the client owns presentation and UX validation.
-- Within generated apps, `server/prisma/schema.prisma` owns the database model, each `src/lib/env.ts` or `src/config/env.ts` owns environment validation, and `client/src/middleware.ts` owns browser security headers and CSP.
+- Within generated apps, `server/prisma/schema.prisma` owns the database model, each `src/lib/env.ts` or `src/config/env.ts` owns environment validation, and `client/src/proxy.ts` (Next 16's name for middleware) owns browser security headers and CSP.
 
 ## Naming
 
@@ -43,7 +45,7 @@ This repository is indexed by GitNexus as **create-tigra**. For structural code 
 - Use `gitnexus cypher -r create-tigra "<read-only query>"` only when the smaller commands cannot answer the question.
 - Confirm graph conclusions by reading source and running relevant tests.
 
-Do not use GitNexus for general questions, prose, product/UX design, or trivial literal lookups. Never start `gitnexus mcp`, `serve`, `eval-server`, or `setup`; never launch it in the background; never use `npx` for it. Do not run `analyze` automatically. If the index is missing or stale, use source search and mention it briefly. When Tornike explicitly requests indexing, run `gitnexus analyze --skip-agents-md` and do not enable embeddings unless requested.
+Do not use GitNexus for general questions, prose, product/UX design, or trivial literal lookups. Never start `gitnexus mcp`, `serve`, `eval-server`, or `setup`; never launch it in the background; never use `npx` for it. Do not run `analyze` automatically. If the index is missing or stale, use source search and mention it briefly. When the user explicitly requests indexing, run `gitnexus analyze --skip-agents-md` and do not enable embeddings unless requested.
 
-Use at most three graph commands per task unless Tornike asks for a deeper graph investigation. If a command fails or hangs, stop and fall back to source inspection instead of retrying in a loop.
+Use at most three graph commands per task unless the user asks for a deeper graph investigation. If a command fails or hangs, stop and fall back to source inspection instead of retrying in a loop.
 <!-- gitnexus:end -->

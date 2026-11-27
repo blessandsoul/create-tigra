@@ -12,8 +12,8 @@ import { DEFAULT_LIMIT } from '@config/rate-limit.config.js';
 // Strikes are asserted, never stored: no Redis in unit tests.
 vi.mock('../ip-block.js', () => ({ recordRateLimitViolation: vi.fn() }));
 
-const VISITOR = '31.146.10.20';
-const OTHER_VISITOR = '31.146.10.21';
+const VISITOR = '93.184.216.34';
+const OTHER_VISITOR = '93.184.216.35';
 
 /**
  * A bare Fastify wired exactly like app.ts (same trustProxy, the same rate-limit module and

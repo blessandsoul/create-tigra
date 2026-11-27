@@ -14,7 +14,7 @@ const MIN = 60_000;
 const HOUR = 60 * MIN;
 
 /**
- * The shipped defaults (Tornike, 2026-10-19). Changing a limit means changing it here
+ * The shipped defaults (set 2026-10-19). Changing a limit means changing it here
  * too, on purpose. The two email-module entries exist only in projects scaffolded with
  * (or patched to add) email verification.
  */

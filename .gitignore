@@ -26,10 +26,8 @@ Thumbs.db
 # Local selection used only when the Codex role skill is explicitly invoked.
 .developer-role
 
-# Machine-local state retained with the inert Claude archive.
-archive/claude-code/2026-08-26/repository/.claude/settings.local.json
-archive/claude-code/2026-08-26/repository/.developer-role
-archive/claude-code/2026-08-26/repository/.codex/
+# Machine-local leftovers of the old Claude Code setup (the archive left the repository in 5.0.3).
+archive/
 
 # Playwright MCP artifacts
 .playwright-mcp/
@@ -45,7 +43,7 @@ uploads/
 # Test output from CLI testing
 test-output/
 
-# Local AINOW-150 review checklist.
+# Local security review checklist.
 /security-review-checklist.html
 
 testapp

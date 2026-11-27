@@ -6,31 +6,30 @@ and its configured instance. Read the diagnostics through either path below.
 Report observed counts and samples separately from what the source suggests
 caused them. Use the recorded release to locate the matching source revision.
 
-## Read with the shared MySQL skill
+## Read with SQL
 
-Use `seed-mysql-control` with the application's existing read-only access.
-The example uses PowerShell. Set the checkout, instance and UTC hour for the
-project under investigation. The hour format is `YYYY-MM-DD HH:00:00`.
+Connect with any read-only MySQL client (the `mysql` command line, a database GUI, or your own read-only tool) to
+the application's database, and query the `diagnostic_hourly_top` view. Set the UTC hour you are investigating; the
+hour format is `YYYY-MM-DD HH:00:00`.
 
-```powershell
-$tool = 'C:/Users/seed/Documents/GitHub/seed-plugins/mysql/mysql_control.py'
-$app = 'C:/path/to/generated-app'
-$instance = 'kotiko'
-$hour = (Get-Date).ToUniversalTime().AddHours(-1).ToString('yyyy-MM-dd HH:00:00')
-uv run --script $tool select $instance --repo-root $app --table diagnostic_hourly_top --columns hour_start,severity,group_rank,group_id,occurrence_count,first_seen,last_seen,source,label,code,message,frames,release --where "hour_start=$hour" --where 'severity=error' --limit 10
+```sql
+SELECT hour_start, severity, group_rank, group_id, occurrence_count, first_seen, last_seen,
+       source, label, code, message, frames, `release`
+FROM diagnostic_hourly_top
+WHERE hour_start = '2026-07-21 12:00:00'
+  AND severity = 'error'
+ORDER BY group_rank
+LIMIT 10;
 ```
 
-Sort returned rows by `group_rank`. Use `severity=warning` for warnings. The
-view returns at most ten groups for each exact hour and severity. Use the
-admin API for custom intervals and for groups outside the hourly top ten.
+Use `severity = 'warning'` for warnings. The view returns at most ten groups for each exact hour and severity. Use
+the admin API for custom intervals and for groups outside the hourly top ten.
 
-The shared toolkit's existing reader has schema-wide read access. For a
-diagnostics-only SQL principal, grant `SELECT` on `diagnostic_hourly_top`
-alone. Its fixed projection runs as the app's stable migration account. Use
-the bundled `modules/diagnostics/prisma/diagnostic-hourly-view.sql` as a new
-migration when retrofitting an installed diagnostics view. Keep the applied
-migration and run the new one with a schema-scoped account that will retain
-read access to `diagnostic_buckets`.
+A reader with read access to the whole schema can use the view as it is. For a diagnostics-only SQL account, grant
+`SELECT` on `diagnostic_hourly_top` alone. Its fixed projection runs as the app's stable migration account. Use the
+bundled `modules/diagnostics/prisma/diagnostic-hourly-view.sql` as a new migration when retrofitting an installed
+diagnostics view. Keep the applied migration and run the new one with a schema-scoped account that will retain read
+access to `diagnostic_buckets`.
 
 ## Read with an existing admin session
 

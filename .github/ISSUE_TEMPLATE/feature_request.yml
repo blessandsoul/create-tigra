@@ -1,0 +1,34 @@
+name: Feature or idea
+description: Propose a feature, a module or a change to what new projects get.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Ideas of every size are welcome. For a bigger change, agreeing on the approach here first saves you from building something that cannot be merged as it is. One thing the template does not take: UI pages (every app designs its own screens; components and hooks are welcome).
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does it solve?
+      description: Who runs into it, and what do they have to do today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What do you propose?
+      description: In the core template for every project, or as an optional module (`create-tigra add <module>`)?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+  - type: dropdown
+    id: contribute
+    attributes:
+      label: Would you like to build it?
+      options:
+        - Yes, I would open the pull request
+        - Maybe, with some guidance
+        - No, just the idea
