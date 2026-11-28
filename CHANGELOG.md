@@ -3,6 +3,28 @@
 A generated project never changes after it is created: these notes say what new projects get. To bring an older
 project along, port the changes you need; the guides in [docs/](docs/) cover the ones that need care.
 
+## 5.0.4 (2026-11-28)
+
+Dependency security updates. `npm audit --omit=dev` (what runs in production) now finds nothing in the server and
+4 moderate findings in the client, all one advisory; the generator itself has none.
+
+- Client: `@sentry/nextjs` 10.78 (clears a critical middleware-bypass advisory for tunnel routes) and `zod` 4.6.7.
+  `follow-redirects`, `fast-uri` and other packages deep in the tree are on fixed versions.
+- Server: `fastify` 5.12.8, `@fastify/static` 10.1.12 and `zod` 4.6.7. Prisma 6 pins vulnerable `effect` and
+  `deepmerge-ts` in its config loader; `overrides` in `server/package.json` move them to 3.22.5 and 8.0.2 (Prisma
+  generates, migrates and passes the integration tests with them). They go away with Prisma 7.
+- Dev tools: Vitest 4.1.12, ESLint 10.16 (server), shadcn 4.23 (client; its `tailwind.css` only adds opt-in
+  utilities), with refreshed `vite`, `undici` and `hono`. The generator's `ts-morph` helper no longer brings a
+  vulnerable `minimatch`.
+- Both Dockerfiles use `node:24-alpine` with Node 24.22.3 (security release, npm 11.19.1 as before).
+- Still reported, all needing a major upgrade: in the client, `glob` inside Sentry's build-time source-map plugin
+  (fixed only in `@sentry/nextjs` 11); among dev tools, `minimatch` under typescript-eslint and `glob` under
+  Testcontainers. None of them runs while the app serves requests.
+
+To bring an existing project along: apply the same version changes in its `package.json` files (and the server's
+`@prisma/config` overrides), run `npm install` with npm 11.19 or newer, then `npx prisma generate` and the project's
+tests. Check `npm audit --omit=dev` in both apps afterwards.
+
 ## 5.0.3 (2026-11-27)
 
 - New projects' `AGENTS.md` has a plain Project facts section. It used to name the maintainer's private tools.
