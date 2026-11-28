@@ -9,7 +9,7 @@
 # (measured ~2.8x: 49s->18s on a real create-tigra client) instead of
 # re-downloading every tarball. Requires the `# syntax` line above (BuildKit).
 #
-# Every stage uses the same pinned node:24-alpine image (Node 24.22.0,
+# Every stage uses the same pinned node:24-alpine image (Node 24.22.3,
 # npm 11.19.1, Alpine 3.24). Node 24 is the template's runtime (package.json
 # engines >=24). `npm ci` below fails when package-lock.json was written by an
 # older npm: npm 10 always, and early npm 11 too (11.6.1 leaves out the
@@ -40,7 +40,7 @@
 # 0.35.5). When a sharp upgrade needs more than LIBVIPS_VERSION, bump
 # LIBVIPS_VERSION and LIBVIPS_SHA256 (from the libvips release page) in BOTH
 # Dockerfiles. Stage 2 stops the build with a clear message if you forget.
-FROM node:24-alpine@sha256:44fce696f38ba8c987c4db89954051000bbd05ffd8d8659ba15ed4a8602e937f AS libvips
+FROM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS libvips
 
 ARG LIBVIPS_VERSION=8.18.7
 ARG LIBVIPS_SHA256=5baaead3b0bb20ffdb9e9ff09aa9fda08620923df77b63b436654cb5e0b3bf94
@@ -201,7 +201,7 @@ RUN npm run build
 # ===================================================================
 # Stage 4: Production Runtime
 # ===================================================================
-FROM node:24-alpine@sha256:44fce696f38ba8c987c4db89954051000bbd05ffd8d8659ba15ed4a8602e937f AS production
+FROM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS production
 
 # dumb-init: proper signal handling.
 # curl: Coolify's own HTTP health check runs curl (then BusyBox wget) inside

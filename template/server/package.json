@@ -43,13 +43,13 @@
     "@fastify/jwt": "^10.1.0",
     "@fastify/multipart": "^9.0.2",
     "@fastify/rate-limit": "^10.3.0",
-    "@fastify/static": "^10.1.4",
+    "@fastify/static": "^10.1.12",
     "@prisma/client": "^6.19.3",
     "@sentry/node": "^10.62.0",
     "argon2": "^0.44.0",
     "axios": "^1.20.0",
     "dotenv": "^16.4.7",
-    "fastify": "^5.12.5",
+    "fastify": "^5.12.8",
     "fastify-type-provider-zod": "^6.1.0",
     "ioredis": "^5.9.2",
     "pino": "^10.3.1",
@@ -57,13 +57,17 @@
     "resend": "^6.9.4",
     "sharp": "^0.35.5",
     "uuid": "^14.0.2",
-    "zod": "^4.3.6"
+    "zod": "^4.6.7"
   },
   "overrides": {
     "bn.js": ">=5.2.3",
     "flatted": ">=3.4.2",
     "@typescript-eslint/typescript-estree": {
       "minimatch": ">=10.2.1"
+    },
+    "@prisma/config": {
+      "effect": "3.22.5",
+      "deepmerge-ts": "8.0.2"
     }
   },
   "devDependencies": {
@@ -72,15 +76,15 @@
     "@testcontainers/redis": "^12.0.3",
     "@types/node": "^24",
     "@types/uuid": "^10.0.0",
-    "@vitest/coverage-v8": "^4.1.11",
-    "@vitest/ui": "^4.1.11",
-    "eslint": "^10.0.1",
+    "@vitest/coverage-v8": "^4.1.12",
+    "@vitest/ui": "^4.1.12",
+    "eslint": "^10.16.0",
     "prisma": "^6.19.3",
     "testcontainers": "^12.0.3",
     "tsc-alias": "^1.8.16",
     "tsx": "^4.21.0",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.55.0",
-    "vitest": "^4.1.11"
+    "vitest": "^4.1.12"
   }
 }
