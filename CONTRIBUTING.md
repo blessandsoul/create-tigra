@@ -1,7 +1,8 @@
 # Contributing to create-tigra
 
 Thanks for wanting to make create-tigra better. Bug fixes, new modules, core features, docs, tests and ideas are all
-welcome. Every pull request is reviewed by the maintainer, who merges it or explains why not.
+welcome. Every pull request is reviewed by the maintainer, who merges it or explains why not. Everyone taking part
+follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 - [Before you start](#before-you-start)
 - [How the repository is laid out](#how-the-repository-is-laid-out)

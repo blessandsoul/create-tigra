@@ -300,7 +300,7 @@ In this repository:
 
 - [CHANGELOG.md](CHANGELOG.md): what changed in each release.
 - [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md): how to contribute, and how to report a
-  vulnerability privately.
+  vulnerability privately. [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md): how we treat each other.
 - [Client IP behind proxies and Cloudflare](docs/client-ip-behind-proxies.md): how the visitor address is verified,
   and how to port it to an older project.
 - [Account ban vs email verification](docs/account-ban-vs-email-verification.md) and
@@ -325,6 +325,8 @@ template takes no UI pages, since every app designs its own screens. [CONTRIBUTI
 to test a change on freshly generated projects.
 
 Found a vulnerability? Report it privately as described in [SECURITY.md](SECURITY.md), never as a public issue.
+
+Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## License
 
