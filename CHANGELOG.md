@@ -3,6 +3,15 @@
 A generated project never changes after it is created: these notes say what new projects get. To bring an older
 project along, port the changes you need; the guides in [docs/](docs/) cover the ones that need care.
 
+## 5.0.5 (2026-11-28)
+
+- `npm run make-admin -- you@example.com` works in `server/`. Since 4.0 the script sat in the `"prisma"` block of
+  `server/package.json` instead of `"scripts"`, so npm answered `Missing script: "make-admin"`. The production command
+  (`node dist/scripts/make-admin.js you@example.com`) was not affected. To fix an existing project, move the
+  `"make-admin": "tsx src/scripts/make-admin.ts"` line from `"prisma"` into `"scripts"`.
+- README: the CLI's three module questions, the two background jobs it left out (replaced avatar files, the email
+  queue), and where the colour tokens really are.
+
 ## 5.0.4 (2026-11-28)
 
 Dependency security updates. `npm audit --omit=dev` (what runs in production) now finds nothing in the server and

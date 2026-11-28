@@ -12,8 +12,8 @@ them the API client, the sign-in flow, the forms and the security headers they n
 npx create-tigra my-app
 ```
 
-The CLI asks for a project name and whether new users must verify their email, then writes the project with fresh
-secrets in its git-ignored `.env` files.
+The CLI asks for a project name and three yes/no questions (email verification for new users, performance metrics,
+error and warning tracking), then writes the project with fresh secrets in its git-ignored `.env` files.
 
 - [What you get](#what-you-get)
 - [Quick start](#quick-start)
@@ -65,7 +65,7 @@ Next.js client ── axios, httpOnly cookies ──▶ Fastify API  /api/v1/...
 | Admin API | Stats, the user list (search, role, status, deleted accounts), user detail, ban and unban, role change, restoring a deleted account, the session list and revoke, IP blocks. An admin cannot ban themselves and the last admin cannot delete their account. The first admin is promoted with `make-admin`. |
 | Outbound requests | One shared HTTP client with timeouts and redacted logs, plus `safeHttpClient` for URLs a user supplied: it refuses internal addresses (localhost, private networks, cloud metadata) on every redirect hop. |
 | Email | Resend, with a 10 s timeout and masked addresses in the logs. Optional email verification for new users. |
-| Background jobs | Run inside the server process, no extra service: expired sessions and tokens hourly, deleted accounts past 30 days daily, Cloudflare's IP list daily. Each first runs about a minute after the server starts, so frequent deploys never postpone them. |
+| Background jobs | Run inside the server process, no extra service: expired sessions and tokens hourly, deleted accounts past 30 days daily, Cloudflare's IP list daily, replaced avatar files every minute, and a Redis queue that hands the password-reset (and verification) emails to Resend. The scheduled ones first run within a minute of the server starting, so frequent deploys never postpone them. |
 | Health and logs | `/api/v1/live`, `/ready` and `/health` for probes, and the full report for admins at `/api/v1/admin/health`. One log line per request (JSON fields in production, never the query string) with passwords, tokens, cookies and keys redacted. A crash exits 1; shutdown finishes in-flight requests within 8 s. |
 | Database and Redis | MySQL 8.4 with Prisma 6. New projects ship their first migration; production applies migrations at start and refuses to start without one. Production also refuses to start without Redis, because the limits, the lockout and the IP blocks depend on it. |
 | Local infrastructure | Docker Compose for MySQL and Redis, reachable from your machine only; phpMyAdmin and Redis Commander when you ask for them. Each project gets its own ports, so several can run side by side. |
@@ -80,7 +80,7 @@ Next.js client ── axios, httpOnly cookies ──▶ Fastify API  /api/v1/...
 | Sign-in wiring | `useAuth`, `useCurrentUser`, `AuthInitializer`, and the login, register and forgot-password form components: inline limit messages, the server's field errors under their fields, and a `?from=` redirect that only ever lands on your own site. Anonymous visitors make no API calls. |
 | Admin wiring | Hooks and services for stats, users and sessions, ready for your own admin screens. |
 | State | Redux Toolkit only for the signed-in user (one store per visitor), React Query for server data. |
-| Design system | Tailwind CSS v4, shadcn/ui, OKLCH colour tokens with light and dark themes (next-themes). |
+| Design system | Tailwind CSS v4, shadcn/ui, colour tokens for a light and a dark theme in `src/styles/themes/default.css` (next-themes switches them). |
 | Components | Header, footer, layouts, links with smooth navigation, a safe image, confirm dialog, empty state, pagination, loading states, error and not-found pages. |
 | Testing | Vitest unit tests of the client's logic (session rules, the proxy, redirect safety, error parsing) with a coverage floor in CI. |
 

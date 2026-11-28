@@ -30,11 +30,11 @@
     "docker:tools": "docker compose --profile tools up -d",
     "docker:down": "docker compose --profile tools down",
     "docker:logs": "docker compose logs -f",
-    "generate:env": "node -e \"import('fs').then(f=>{if(f.existsSync('.env'))console.log('.env already exists, skipping');else{f.copyFileSync('.env.example','.env');console.log('.env created from .env.example')}})\""
+    "generate:env": "node -e \"import('fs').then(f=>{if(f.existsSync('.env'))console.log('.env already exists, skipping');else{f.copyFileSync('.env.example','.env');console.log('.env created from .env.example')}})\"",
+    "make-admin": "tsx src/scripts/make-admin.ts"
   },
   "prisma": {
-    "seed": "tsx prisma/seed.ts",
-    "make-admin": "tsx src/scripts/make-admin.ts"
+    "seed": "tsx prisma/seed.ts"
   },
   "dependencies": {
     "@fastify/cookie": "^11.0.2",
