@@ -22,3 +22,18 @@ describe('isAuthPath', () => {
     expect(isAuthPath({ url: '/api/v1/auth-internal/health' })).toBe(false);
   });
 });
+
+describe('isAuthPath on a routed request (request guard security review, 17 Dec 2026)', () => {
+  it('trusts the route the router matched over the raw URL (encoded or absolute targets)', () => {
+    expect(isAuthPath({ url: '/api/v1/%61uth/login', routeOptions: { url: '/api/v1/auth/login' } } as never)).toBe(true);
+    expect(isAuthPath({ url: 'http://example.test/api/v1/auth/login', routeOptions: { url: '/api/v1/auth/login' } } as never)).toBe(true);
+  });
+
+  it('is false for a matched route outside /api/v1/auth/, whatever the raw URL says', () => {
+    expect(isAuthPath({ url: '/api/v1/auth/../users/me', routeOptions: { url: '/api/v1/users/me' } } as never)).toBe(false);
+  });
+
+  it('falls back to the raw path when nothing matched (404)', () => {
+    expect(isAuthPath({ url: '/api/v1/auth/nope', routeOptions: { url: undefined } } as never)).toBe(true);
+  });
+});

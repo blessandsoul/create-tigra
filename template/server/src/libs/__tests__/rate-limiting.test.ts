@@ -215,3 +215,26 @@ describe('signed-in people are limited as people, not as their address', () => {
     expect(recordRateLimitViolation).not.toHaveBeenCalled();
   });
 });
+
+// Security review of the request guard (17 Dec 2026): the router decodes the path (`%61uth` → `auth`) and accepts an
+// absolute target (`http://host/api/v1/auth/login`), so a raw-URL check could miss a real sign-in route and give a
+// signed-in caller a per-person login allowance. Sign-in routes are recognised by the route the router matched.
+describe('sign-in routes are recognised by the matched route, not the raw URL', () => {
+  let app: FastifyInstance;
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    app = await buildTestApp();
+  });
+  afterEach(async () => { await app.close(); });
+
+  it('counts an encoded sign-in path per address for a signed-in caller', async () => {
+    await hit(app, '/api/v1/%61uth/login', VISITOR, 'POST', 'person-a');
+    await hit(app, '/api/v1/%61uth/login', VISITOR, 'POST', 'person-a');
+    expect((await hit(app, '/api/v1/auth/login', VISITOR, 'POST')).statusCode).toBe(429);
+  });
+
+  it('records no strike for an encoded sign-in path over its limit', async () => {
+    for (let i = 0; i < 4; i++) await hit(app, '/api/v1/%61uth/login', VISITOR, 'POST');
+    expect(recordRateLimitViolation).not.toHaveBeenCalled();
+  });
+});
