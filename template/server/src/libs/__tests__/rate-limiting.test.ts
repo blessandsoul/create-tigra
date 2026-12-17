@@ -135,6 +135,39 @@ describe('rate limiting wiring (src/libs/rate-limiting.ts)', () => {
   });
 });
 
+// IPv6 /64 counting (18 Dec 2026): Cloudflare passes the visitor's full IPv6 address, and anyone with a /64 can send
+// each request from a new address in it. Anonymous visitors are therefore counted by their /64.
+describe('an IPv6 visitor is counted by their /64', () => {
+  const CF_EDGE_V6 = '2400:cb00::1'; // a Cloudflare edge as the TCP peer: CF-Connecting-IP is believed
+  let app: FastifyInstance;
+
+  const viaCloudflare = async (visitor: string): Promise<number> => (await app.inject({
+    method: 'POST', url: '/api/v1/own-write', remoteAddress: CF_EDGE_V6, headers: { 'cf-connecting-ip': visitor },
+  })).statusCode;
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    app = await buildTestApp();
+  });
+
+  afterEach(async () => {
+    await app.close();
+  });
+
+  it('gives a new address of the same /64 no fresh allowance', async () => {
+    expect(await viaCloudflare('2a01:4f8:1:2::1')).toBe(200);
+    expect(await viaCloudflare('2a01:4f8:1:2::2')).toBe(200);
+    expect(await viaCloudflare('2a01:4f8:1:2::3')).toBe(429);
+    expect(recordRateLimitViolation).toHaveBeenCalledOnce();
+  });
+
+  it('keeps another /64 on its own allowance', async () => {
+    await viaCloudflare('2a01:4f8:1:2::1');
+    await viaCloudflare('2a01:4f8:1:2::2');
+    expect(await viaCloudflare('2a01:4f8:1:3::1')).toBe(200);
+  });
+});
+
 describe('rate limiting when Redis is down', () => {
   it('serves every request (fail open) instead of crashing', async () => {
     // A store whose every call fails, as a lost Redis connection does.

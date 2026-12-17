@@ -21,6 +21,12 @@
  * - No self-lockout: a block applies to every route, the unblock route
  *   included, so an admin may not block the address they are using, nor a
  *   private/reserved address (a proxy or Docker address would block everyone).
+ * - One key per visitor (IPv6 /64 counting, 18 Dec 2026): strikes, automatic
+ *   bans and manual blocks all work on the counting key (addressKey,
+ *   libs/ip-address.ts). IPv4 is the address itself; IPv6 is its /64, because a
+ *   visitor can send each request from a new address in their /64. A block typed
+ *   as one IPv6 address is stored, and blocks, as its /64; a row stored as a full
+ *   IPv6 address before this change also blocks its /64.
  */
 
 import { randomUUID } from 'node:crypto';
@@ -31,7 +37,7 @@ import { logger } from '@libs/logger.js';
 import { ConflictError, ForbiddenError, ValidationError, describeWait } from '@shared/errors/errors.js';
 import { sendOpsAlert } from '@libs/observability/ops-alert.js';
 import { isPrivateOrReservedIp } from '@libs/url-safety.js';
-import { normalizeIp } from '@libs/ip-address.js';
+import { addressKey, normalizeIp } from '@libs/ip-address.js';
 
 /** The ops alert is sent with `parse_mode: HTML`; anything request-derived (a route) must not be read as markup. */
 function escapeTelegramHtml(value: string): string {
@@ -45,6 +51,16 @@ function alertSourceName(): string {
   } catch {
     return 'This server';
   }
+}
+
+/**
+ * The stored block rows that mean this counting key: every row whose own key matches (for IPv6 any address of the
+ * /64, as stored before /64 counting), plus a row holding exactly `text` (an old value that is not an address).
+ * The table holds only addresses admins typed by hand, so reading it whole is cheap.
+ */
+async function rowsWithKey(key: string, text = key): Promise<{ ip: string }[]> {
+  const rows = await prisma.blockedIp.findMany({ select: { ip: true } });
+  return rows.filter((row) => row.ip === text || addressKey(row.ip) === key);
 }
 
 // Redis keys
@@ -97,9 +113,13 @@ export async function syncBlockedIpsToRedis(): Promise<void> {
     for (let attempt = 0; attempt < BLOCK_SYNC_ATTEMPTS; attempt++) {
       const revision = (await redis.get(BLOCKED_IPS_REVISION)) ?? '';
       const blockedIps = await prisma.blockedIp.findMany({ select: { ip: true } });
+      // Published as counting keys, once each: a row stored as a full IPv6 address before /64 counting blocks its /64.
+      // Never a private or reserved key (blockIp refuses those): an old row `::2` has the key `::`, loopback `::1`'s
+      // too, and publishing it would refuse the server's own local health checks.
+      const keys = [...new Set(blockedIps.map(({ ip }) => addressKey(ip)))].filter((key) => !isPrivateOrReservedIp(key));
       const published = await redis.eval(
         REPLACE_PERMANENT_BLOCKS, 2, BLOCKED_IPS_KEY, BLOCKED_IPS_REVISION,
-        revision, randomUUID(), ...blockedIps.map(({ ip }) => ip),
+        revision, randomUUID(), ...keys,
       );
       if (published === 1) {
         logger.info(`[IP-BLOCK] Synced ${blockedIps.length} blocked IPs from DB to Redis`);
@@ -127,12 +147,14 @@ export type IpBlock =
   | { blocked: true; permanent: false; retryAfterSeconds: number };
 
 /**
- * Check if an IP is blocked (permanent or auto-blocked).
+ * Check if an IP is blocked (permanent or auto-blocked). Both lists hold counting keys, so an IPv6 visitor is checked
+ * by their /64.
  *
- * @param ip - IP address to check
+ * @param rawIp - the visitor's address (getClientIp)
  * @returns the block state; `{ blocked: false }` also on Redis failures (fail open)
  */
-export async function getIpBlock(ip: string): Promise<IpBlock> {
+export async function getIpBlock(rawIp: string): Promise<IpBlock> {
+  const ip = addressKey(rawIp);
   try {
     const redis = getRedis();
 
@@ -181,8 +203,11 @@ export function ipBlockRefusal(block: IpBlock, signedIn: boolean): ForbiddenErro
 
 /**
  * Block an IP permanently. Writes to DB (source of truth) + Redis (hot cache).
+ * Stored as its counting key: an IPv6 address blocks its whole /64, because a visitor can use any address in it.
+ * "Already blocked" and "your own address" are judged by that key too: an admin on IPv6 may not block a neighbour in
+ * their own /64 (a manual block stops everyone, the admin included).
  *
- * @param rawIp - IP address to block, in any spelling (stored canonical)
+ * @param rawIp - IP address to block, in any spelling (stored canonical, IPv6 as its /64)
  * @param blockedBy - Admin user ID who initiated the block
  * @param reason - Optional reason for the block
  * @param requesterIp - The admin's own resolved address (getClientIp), never blockable
@@ -199,23 +224,23 @@ export async function blockIp(
   if (!ip) {
     throw new ValidationError('Invalid IP address', 'INVALID_IP');
   }
-  if (ip === normalizeIp(requesterIp)) {
+  const key = addressKey(ip);
+  if (key === addressKey(requesterIp)) {
     throw new ValidationError('You cannot block the address you are using', 'CANNOT_BLOCK_OWN_IP');
   }
-  if (isPrivateOrReservedIp(ip)) {
+  if (isPrivateOrReservedIp(ip) || isPrivateOrReservedIp(key)) {
     throw new ValidationError('Private and reserved addresses cannot be blocked', 'IP_NOT_BLOCKABLE');
   }
 
-  // Write to DB (source of truth)
-  const existing = await prisma.blockedIp.findUnique({ where: { ip } });
-  if (existing) {
+  // Write to DB (source of truth). Any row of the same key (also one stored as a full IPv6 address) already blocks it.
+  if ((await rowsWithKey(key)).length > 0) {
     throw new ConflictError('IP is already blocked', 'IP_ALREADY_BLOCKED');
   }
 
   let blocked;
   try {
     blocked = await prisma.blockedIp.create({
-      data: { ip, blockedBy, reason: reason ?? null },
+      data: { ip: key, blockedBy, reason: reason ?? null },
     });
   } catch (error) {
     // A parallel request blocked the same address between our check and insert.
@@ -227,24 +252,32 @@ export async function blockIp(
 
   await syncBlockedIpsToRedis();
 
-  logger.info({ ip, blockedBy, reason }, '[IP-BLOCK] IP permanently blocked');
+  logger.info({ ip: key, blockedBy, reason }, '[IP-BLOCK] IP permanently blocked');
   return blocked;
 }
 
 /**
- * Unblock an IP. Removes from DB + Redis + auto-block list.
+ * Unblock an IP. Removes from DB + Redis + auto-block list every row and entry of its counting key: for IPv6 the whole
+ * /64, including a row stored as a full IPv6 address before /64 counting (left behind, it would block the /64 again
+ * at the very next publication).
  *
- * @param rawIp - IP address to unblock, in any spelling (matched canonical)
+ * @param rawIp - IP address to unblock, in any spelling (matched canonical); a stored value that is not an address is
+ *   matched by its exact text
  */
 export async function unblockIp(rawIp: string): Promise<void> {
   const ip = normalizeIp(rawIp) ?? rawIp.trim();
+  const key = addressKey(ip);
   // Remove from DB
-  await prisma.blockedIp.deleteMany({ where: { ip } });
+  const rows = await rowsWithKey(key, ip);
+  if (rows.length > 0) {
+    await prisma.blockedIp.deleteMany({ where: { ip: { in: rows.map((row) => row.ip) } } });
+  }
 
-  // Publish the permanent list and clear any automatic block for this address.
+  // Publish the permanent list and clear any automatic block for this address: under its key, and under the address
+  // itself (an automatic ban started before /64 counting was stored under the full address).
   await syncBlockedIpsToRedis();
   try {
-    await getRedis().zrem(AUTO_BLOCKED_KEY, ip);
+    await getRedis().zrem(AUTO_BLOCKED_KEY, ...new Set([key, ip]));
   } catch {
     logger.warn({ ip }, '[IP-BLOCK] Failed to clear automatic block — it will expire on schedule');
   }
@@ -308,10 +341,12 @@ export async function getBlockedIps(): Promise<{
  * never earn strikes (libs/rate-limiting.ts). When a ban starts, the ops Telegram chat is told once (deduped per
  * address; a silent no-op without TELEGRAM_ALERT_*).
  *
- * @param ip - IP address that violated rate limit
+ * @param rawIp - the visitor address that violated the rate limit (getClientIp); counted under its key (addressKey)
  * @param hit - the request that was refused (method + route pattern), named in the log and the alert
  */
-export async function recordRateLimitViolation(ip: string, hit?: { method: string; route: string }): Promise<void> {
+export async function recordRateLimitViolation(rawIp: string, hit?: { method: string; route: string }): Promise<void> {
+  // Strikes and bans count per counting key: an IPv6 visitor per /64 (IPv6 /64 counting, 18 Dec 2026).
+  const ip = addressKey(rawIp);
   // Never auto-block infrastructure addresses (loopback / private / link-local /
   // Traefik-Docker internal). A shared proxy IP getting auto-blocked would lock
   // out every real user behind it. Public client IPs proceed as normal.

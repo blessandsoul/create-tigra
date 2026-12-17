@@ -3,6 +3,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { env } from '@config/env.js';
 import { logger } from '@libs/logger.js';
 import {
+  addressKey,
   normalizeIp,
   resolveClientIp,
   getClientIp,
@@ -202,6 +203,36 @@ describe('normalizeIp', () => {
     expect(normalizeIp('::ffff:cb00:7107')).toBe('203.0.113.7'); // hex IPv4-mapped
     expect(normalizeIp('::1')).toBe('::1');
     expect(normalizeIp('FE80::1%ETH0')).toBe('fe80::1%eth0'); // zone id: lower-cased only
+  });
+});
+
+describe('addressKey: the key an address is COUNTED under (IPv6 /64 counting, 18 Dec 2026)', () => {
+  // Cloudflare passes a visitor's full IPv6 address. Anyone with a /64 (any VPS has one) can send every request from
+  // a new address in it, so counting by the full 128 bits would give them a fresh counter per request: no rate limit,
+  // lockout or ban would ever trigger. Counters therefore group IPv6 by /64 (one subscriber: a home, a phone, a server).
+  it('groups every address of one IPv6 /64 under one key, written as the network\'s first address', () => {
+    const keys = ['2a01:4f8:1:2::1', '2a01:4f8:1:2:ffff:ffff:ffff:ffff', '2A01:04F8:0001:0002:0:0:0:abcd'].map(addressKey);
+    expect(new Set(keys)).toEqual(new Set(['2a01:4f8:1:2::']));
+  });
+
+  it('keeps different /64 networks apart', () => {
+    expect(addressKey('2a01:4f8:1:2::1')).not.toBe(addressKey('2a01:4f8:1:3::1'));
+    expect(addressKey('2a01:4f8::1')).toBe('2a01:4f8::');
+  });
+
+  it('leaves IPv4 (also IPv4-mapped IPv6) as the address itself', () => {
+    expect(addressKey('203.0.113.7')).toBe('203.0.113.7');
+    expect(addressKey('::ffff:203.0.113.7')).toBe('203.0.113.7');
+  });
+
+  it('leaves keys that are not addresses unchanged (the shared bucket stays one bucket)', () => {
+    expect(addressKey(UNVERIFIED_CLOUDFLARE_KEY)).toBe(UNVERIFIED_CLOUDFLARE_KEY);
+    expect(addressKey('unknown')).toBe('unknown');
+  });
+
+  it('getClientIp still returns the full address: records and logs need the real one', async () => {
+    const r = await resolve(TRAEFIK, { 'x-forwarded-for': CF_EDGE_V6, 'cf-connecting-ip': '2a01:4f8:1:2::5' });
+    expect(r.key).toBe('2a01:4f8:1:2::5');
   });
 });
 

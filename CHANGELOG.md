@@ -16,6 +16,12 @@ project along, port the changes you need; the guides in [docs/](docs/) cover the
     `TELEGRAM_ALERT_TOPIC_ID` (the alert's own requests never reach logs or Sentry with the bot token).
 
   To bring an existing project along, follow "Porting" in `server/docs/rate-limits.md`.
+- **IPv6 visitors are counted per /64.** Cloudflare passes the full IPv6 address, and anyone with a /64 (every VPS
+  has one) could send each request from a new address in it, so no rate limit, login lockout or ban ever triggered.
+  Every counter now uses `addressKey` (`src/libs/ip-address.ts`): IPv4 unchanged, IPv6 as its /64 network. A manual
+  block typed as one IPv6 address blocks its /64, and unblocking removes every row of that /64 (also rows stored as
+  a full address before). Records, session rows and logs keep the full address. To port: copy `addressKey` and use
+  it wherever an address is counted (see step 3 of "Porting" in `docs/client-ip-behind-proxies.md`).
 
 ## 5.0.5 (2026-11-28)
 

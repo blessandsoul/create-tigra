@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { signAccessToken, generateRefreshToken, getRefreshTokenExpiresAt } from '@libs/auth.js';
 import { hashPassword, verifyPassword } from '@libs/password.js';
 import { getRedis } from '@libs/redis.js';
+import { addressKey } from '@libs/ip-address.js';
 import { enqueueRecovery } from './recovery.queue.js';
 import { logger } from '@libs/logger.js';
 import { env } from '@config/env.js';
@@ -54,8 +55,13 @@ export function lockSecondsForFailure(failedAttempts: number): number | null {
   return null;
 }
 
+/**
+ * The Redis key of one (email, address) lockout counter. The address is its counting key (libs/ip-address.ts
+ * addressKey): an IPv6 attacker counts as their /64, so a new address of the same /64 per attempt never starts a
+ * fresh lockout (IPv6 /64 counting, 18 Dec 2026).
+ */
 function lockoutKey(prefix: string, email: string, ipAddress?: string): string {
-  return `${prefix}${email.toLowerCase()}:${ipAddress ?? 'unknown'}`;
+  return `${prefix}${email.toLowerCase()}:${ipAddress ? addressKey(ipAddress) : 'unknown'}`;
 }
 
 function loginLockedError(seconds: number): TooManyRequestsError {

@@ -421,6 +421,19 @@ describe('Auth Service', () => {
       expect(mockRedis.set).not.toHaveBeenCalled(); // no lock yet
     });
 
+    // IPv6 /64 counting (18 Dec 2026): a new address of the attacker's /64 per attempt must not reset the lockout.
+    it('should count failed attempts from any address of one IPv6 /64 against that /64', async () => {
+      vi.mocked(authRepo.findUserByEmail).mockResolvedValue(testUsers.validUser);
+      vi.mocked(verifyPassword).mockResolvedValue(false);
+      mockRedis.incr.mockResolvedValue(1);
+
+      await expect(authService.login(loginInput, 'test-agent', '2a01:4f8:1:2::5')).rejects.toMatchObject({
+        code: 'INVALID_CREDENTIALS',
+      });
+      expect(mockRedis.ttl).toHaveBeenCalledWith('login-lock:test@example.com:2a01:4f8:1:2::');
+      expect(mockRedis.incr).toHaveBeenCalledWith('login-fail:test@example.com:2a01:4f8:1:2::');
+    });
+
     it('should lock for 15 minutes on the 15th failure and say so on that same attempt', async () => {
       // Arrange
       vi.mocked(authRepo.findUserByEmail).mockResolvedValue(testUsers.validUser);

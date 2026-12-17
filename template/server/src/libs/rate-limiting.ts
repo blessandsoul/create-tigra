@@ -19,7 +19,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Redis } from 'ioredis';
 import { DEFAULT_LIMIT, RATE_LIMIT_ENABLED } from '@config/rate-limit.config.js';
 import { isAuthorizedAdminRequest } from '@libs/auth.js';
-import { getClientIp } from '@libs/client-ip.js';
+import { addressKey, getClientIp } from '@libs/client-ip.js';
 import { isAuthPath } from '@libs/auth-path.js';
 import { recordRateLimitViolation } from '@libs/ip-block.js';
 import { logger } from '@libs/logger.js';
@@ -43,7 +43,8 @@ export function isUploadsPath(url: string): boolean {
 /**
  * Who an allowance belongs to (request guard fix, 17 Dec 2026). A signed-in person gets their OWN allowance
  * (`person:<key>`), so colleagues behind one office address never use up each other's. Anonymous traffic is keyed on
- * the verified visitor address (never one the visitor wrote itself, src/libs/client-ip.ts).
+ * the verified visitor address (never one the visitor wrote itself, src/libs/client-ip.ts), as its counting key: an
+ * IPv6 visitor counts as their /64 (addressKey), so a new address of the same /64 buys no fresh allowance.
  *
  * Exception: every request that changes something under /api/v1/auth/ (login, register, refresh, password reset,
  * logout, and the email-verification module's routes) counts per ADDRESS even for a signed-in caller. Holding one
@@ -52,7 +53,7 @@ export function isUploadsPath(url: string): boolean {
  */
 export function rateLimitKey(request: FastifyRequest): string {
   if (request.guardPerson && !(isAuthPath(request) && !isReadOnlyMethod(request))) return `person:${request.guardPerson}`;
-  return getClientIp(request);
+  return addressKey(getClientIp(request));
 }
 
 export interface RateLimitingOptions {

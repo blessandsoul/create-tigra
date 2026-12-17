@@ -128,12 +128,14 @@ describe('blockIp / unblockIp — one spelling, no self-lockout', () => {
     })) as never);
   });
 
-  it('stores any spelling of an address in its canonical form, in the DB and in Redis', async () => {
-    vi.mocked(prisma.blockedIp.findMany).mockResolvedValueOnce([{ ip: '2001:db8::1' }] as never);
+  it('stores any spelling of an address in its canonical form (IPv6 as its /64), in the DB and in Redis', async () => {
+    // First read: the "already blocked?" check (nothing yet); second: the list published after the insert.
+    vi.mocked(prisma.blockedIp.findMany).mockResolvedValueOnce([]).mockResolvedValueOnce([{ ip: '2001:db8::' }] as never);
     const blocked = await blockIp('2001:0DB8:0000::0001', 'admin-1', undefined, ADMIN_IP);
-    expect(blocked.ip).toBe('2001:db8::1');
+    // Stored as its /64 (IPv6 /64 counting, 18 Dec 2026): the address and its canonical spelling both land there.
+    expect(blocked.ip).toBe('2001:db8::');
     expect(redisMock.eval).toHaveBeenCalledWith(
-      expect.any(String), 2, 'blocked_ips', 'blocked_ips:revision', '', expect.any(String), '2001:db8::1',
+      expect.any(String), 2, 'blocked_ips', 'blocked_ips:revision', '', expect.any(String), '2001:db8::',
     );
 
     await blockIp('::ffff:203.0.113.7', 'admin-1', undefined, ADMIN_IP);
@@ -156,7 +158,7 @@ describe('blockIp / unblockIp — one spelling, no self-lockout', () => {
   });
 
   it('answers 409 for an address already blocked, and for a parallel duplicate insert', async () => {
-    vi.mocked(prisma.blockedIp.findUnique).mockResolvedValueOnce({ id: 'b0' } as never);
+    vi.mocked(prisma.blockedIp.findMany).mockResolvedValueOnce([{ id: 'b0', ip: '203.0.113.7' }] as never);
     await expect(blockIp('203.0.113.7', 'admin-1', undefined, ADMIN_IP)).rejects.toMatchObject({
       statusCode: 409,
       code: 'IP_ALREADY_BLOCKED',
@@ -170,12 +172,97 @@ describe('blockIp / unblockIp — one spelling, no self-lockout', () => {
   });
 
   it('unblocks by the canonical form, in the DB and both Redis lists', async () => {
-    await unblockIp('2001:DB8::1');
-    expect(prisma.blockedIp.deleteMany).toHaveBeenCalledWith({ where: { ip: '2001:db8::1' } });
+    vi.mocked(prisma.blockedIp.findMany).mockResolvedValueOnce([{ id: 'b1', ip: '203.0.113.7' }] as never);
+    await unblockIp('::FFFF:203.0.113.7');
+    expect(prisma.blockedIp.deleteMany).toHaveBeenCalledWith({ where: { ip: { in: ['203.0.113.7'] } } });
     expect(redisMock.eval).toHaveBeenCalledWith(
       expect.any(String), 2, 'blocked_ips', 'blocked_ips:revision', '', expect.any(String),
     );
-    expect(redisMock.zrem).toHaveBeenCalledWith('auto_blocked_ips', '2001:db8::1');
+    expect(redisMock.zrem).toHaveBeenCalledWith('auto_blocked_ips', '203.0.113.7');
+  });
+});
+
+// IPv6 /64 counting (18 Dec 2026): a visitor with a /64 can send every request from a new address in it, so every
+// counter, ban and block works on the /64 (addressKey), never on the single address.
+describe('IPv6: one /64 is one address for strikes, bans and blocks', () => {
+  const NET = '2a01:4f8:1:2::';
+  const ADMIN_IP6 = '2a01:4f8:9:9::1';
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getRedis).mockReturnValue(redisMock as never);
+    redisMock.get.mockResolvedValue(null);
+    redisMock.eval.mockResolvedValue(1);
+    redisMock.sismember.mockResolvedValue(0);
+    redisMock.zscore.mockResolvedValue(null);
+    vi.mocked(prisma.blockedIp.findMany).mockResolvedValue([]);
+    vi.mocked(prisma.blockedIp.create).mockImplementation((async ({ data }: { data: { ip: string } }) => ({
+      id: 'b1', ip: data.ip, reason: null, blockedBy: 'admin-1', createdAt: new Date(),
+    })) as never);
+  });
+
+  it('counts strikes from every address of one /64 on one counter, and bans the /64', async () => {
+    redisMock.incr.mockResolvedValueOnce(1).mockResolvedValueOnce(20);
+    await recordRateLimitViolation('2a01:4f8:1:2::1');
+    await recordRateLimitViolation('2a01:4f8:1:2:ffff::2', { method: 'POST', route: '/api/v1/x' });
+    expect(redisMock.incr.mock.calls).toEqual([[`rl_violations:${NET}`], [`rl_violations:${NET}`]]);
+    expect(redisMock.zadd).toHaveBeenCalledWith('auto_blocked_ips', expect.any(Number), NET);
+    expect(vi.mocked(sendOpsAlert).mock.calls[0]?.[1]).toEqual({ dedupeKey: `ip-block:${NET}` });
+  });
+
+  it('checks a visitor by their /64 in both block lists', async () => {
+    await getIpBlock('2a01:4f8:1:2::99');
+    expect(redisMock.sismember).toHaveBeenCalledWith('blocked_ips', NET);
+    expect(redisMock.zscore).toHaveBeenCalledWith('auto_blocked_ips', NET);
+  });
+
+  it('stores a block typed as one IPv6 address as its /64', async () => {
+    const blocked = await blockIp('2a01:4f8:1:2::5', 'admin-1', undefined, ADMIN_IP6);
+    expect(blocked.ip).toBe(NET);
+  });
+
+  it("refuses an address in the admin's own /64: a manual block stops everyone, the admin included", async () => {
+    await expect(blockIp('2a01:4f8:9:9::77', 'admin-1', undefined, ADMIN_IP6)).rejects.toMatchObject({
+      statusCode: 422,
+      code: 'CANNOT_BLOCK_OWN_IP',
+    });
+    expect(prisma.blockedIp.create).not.toHaveBeenCalled();
+  });
+
+  it('answers 409 when a row from before this change already blocks an address of that /64', async () => {
+    vi.mocked(prisma.blockedIp.findMany).mockResolvedValueOnce([{ id: 'b0', ip: '2a01:4f8:1:2::5' }] as never);
+    await expect(blockIp('2a01:4f8:1:2::77', 'admin-1', undefined, ADMIN_IP6)).rejects.toMatchObject({
+      statusCode: 409,
+      code: 'IP_ALREADY_BLOCKED',
+    });
+  });
+
+  it('unblocks every row of the /64 (an old full-address row would block it again) and only those', async () => {
+    vi.mocked(prisma.blockedIp.findMany).mockResolvedValueOnce([
+      { id: 'b1', ip: NET }, { id: 'b2', ip: '2a01:4f8:1:2::5' }, { id: 'b3', ip: '2a01:4f8:1:3::5' },
+    ] as never);
+    await unblockIp('2a01:4f8:1:2::77');
+    expect(prisma.blockedIp.deleteMany).toHaveBeenCalledWith({ where: { ip: { in: [NET, '2a01:4f8:1:2::5'] } } });
+    // The automatic list: the /64 key, and the address an automatic ban from before this change was stored under.
+    expect(redisMock.zrem).toHaveBeenCalledWith('auto_blocked_ips', NET, '2a01:4f8:1:2::77');
+  });
+
+  // Review finding: an old row such as `::2` (blockable before) has the reserved key `::`, which is also loopback
+  // `::1`'s key. Published, it would answer 403 to the server's own local health checks.
+  it('never publishes a private or reserved key built from an old row', async () => {
+    vi.mocked(prisma.blockedIp.findMany).mockResolvedValueOnce([{ ip: '::2' }, { ip: '203.0.113.7' }] as never);
+    await syncBlockedIpsToRedis();
+    expect(redisMock.eval).toHaveBeenCalledWith(
+      expect.any(String), 2, 'blocked_ips', 'blocked_ips:revision', '', expect.any(String), '203.0.113.7',
+    );
+  });
+
+  it('publishes each stored row as its /64, once', async () => {
+    vi.mocked(prisma.blockedIp.findMany).mockResolvedValueOnce([{ ip: '2a01:4f8:1:2::5' }, { ip: NET }, { ip: '203.0.113.7' }] as never);
+    await syncBlockedIpsToRedis();
+    expect(redisMock.eval).toHaveBeenCalledWith(
+      expect.any(String), 2, 'blocked_ips', 'blocked_ips:revision', '', expect.any(String), NET, '203.0.113.7',
+    );
   });
 });
 

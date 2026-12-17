@@ -77,6 +77,8 @@ export interface ResolvedClientIp {
 // Every address the resolver returns goes through the one canonical spelling
 // (libs/ip-address.ts), shared with the IP block list. Re-exported for callers.
 export { normalizeIp } from '@libs/ip-address.js';
+// The key an address is counted under (IPv6 grouped by /64), for limits, strikes, bans, blocks and lockouts.
+export { addressKey } from '@libs/ip-address.js';
 
 /**
  * Resolve the visitor address and say where it came from. Synchronous and always returns a
