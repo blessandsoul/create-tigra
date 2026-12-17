@@ -3,6 +3,20 @@
 A generated project never changes after it is created: these notes say what new projects get. To bring an older
 project along, port the changes you need; the guides in [docs/](docs/) cover the ones that need care.
 
+## Unreleased
+
+- **Request guard: signed-in people are never banned with their office's address.** On a server built on this
+  template, one person working fast got their whole office (one shared IP) auto-banned for an hour. Now:
+  - a signed-in person (valid session cookie or Bearer token) has their own rate-limit allowance instead of sharing
+    their address's (`src/libs/request-person.ts`); writes under `/api/v1/auth/` still count per address, so a
+    session never buys more password guesses;
+  - only anonymous writes earn IP ban strikes (no longer reads or signed-in people);
+  - an automatic IP ban stops only anonymous callers; a manual block from the admin list still stops everyone;
+  - a ban can alert your Telegram ops chat: optional `TELEGRAM_ALERT_BOT_TOKEN`, `TELEGRAM_ALERT_CHAT_ID`,
+    `TELEGRAM_ALERT_TOPIC_ID` (the alert's own requests never reach logs or Sentry with the bot token).
+
+  To bring an existing project along, follow "Porting" in `server/docs/rate-limits.md`.
+
 ## 5.0.5 (2026-11-28)
 
 - `npm run make-admin -- you@example.com` works in `server/`. Since 4.0 the script sat in the `"prisma"` block of

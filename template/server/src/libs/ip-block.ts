@@ -3,7 +3,11 @@
  *
  * Two-tier IP blocking:
  * - Permanent blocks: DB (source of truth) + Redis SET (hot cache). Admin-managed via API.
- * - Auto-blocks: Redis ZSET with expiry timestamps (triggered by excessive rate-limit violations)
+ * - Auto-blocks: Redis ZSET with expiry timestamps (triggered by excessive rate-limit violations
+ *   from anonymous writes)
+ * - What each kind stops (request guard fix, 17 Dec 2026, `ipBlockRefusal`): a permanent block stops
+ *   everyone; an automatic block stops only anonymous traffic, so signed-in people behind a banned
+ *   office address keep working. A ban tells the internal ops Telegram chat once (if configured).
  *
  * Design decisions:
  * - DB is the source of truth for permanent blocks — survives Redis restarts
@@ -24,9 +28,24 @@ import { env } from '@config/env.js';
 import { prisma, isPrismaUniqueViolation } from '@libs/prisma.js';
 import { getRedis } from '@libs/redis.js';
 import { logger } from '@libs/logger.js';
-import { ConflictError, ValidationError } from '@shared/errors/errors.js';
+import { ConflictError, ForbiddenError, ValidationError, describeWait } from '@shared/errors/errors.js';
+import { sendOpsAlert } from '@libs/observability/ops-alert.js';
 import { isPrivateOrReservedIp } from '@libs/url-safety.js';
 import { normalizeIp } from '@libs/ip-address.js';
+
+/** The ops alert is sent with `parse_mode: HTML`; anything request-derived (a route) must not be read as markup. */
+function escapeTelegramHtml(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+/** Which app the alert is about (several apps can share one ops chat): CLIENT_URL's host, if set. */
+function alertSourceName(): string {
+  try {
+    return env.CLIENT_URL ? new URL(env.CLIENT_URL).host : 'This server';
+  } catch {
+    return 'This server';
+  }
+}
 
 // Redis keys
 const BLOCKED_IPS_KEY = 'blocked_ips';
@@ -138,6 +157,26 @@ export async function getIpBlock(ip: string): Promise<IpBlock> {
     logger.warn('[IP-BLOCK] Redis unavailable, skipping IP block check');
     return { blocked: false };
   }
+}
+
+/**
+ * What the door (app.ts IP-block check) answers for a block, or null to let the request through.
+ * - A manual, permanent block is an admin's deliberate decision: it stops everyone.
+ * - An automatic ban answers anonymous abuse; it never stops a signed-in person at the same address (an office or a
+ *   mobile carrier shares one address; on 17 Dec 2026 that took a customer's whole team down for 49 minutes).
+ *   An anonymous caller is told when to come back (`retryAfterSeconds`).
+ *
+ * @param signedIn - the request carries a valid session (libs/request-person.ts)
+ */
+export function ipBlockRefusal(block: IpBlock, signedIn: boolean): ForbiddenError | null {
+  if (!block.blocked) return null;
+  if (block.permanent) return new ForbiddenError('Access from your network is blocked.', 'IP_BLOCKED');
+  if (signedIn) return null;
+  return new ForbiddenError(
+    `Too many requests from your network. Try again in ${describeWait(block.retryAfterSeconds)}.`,
+    'IP_BLOCKED',
+    block.retryAfterSeconds,
+  );
 }
 
 /**
@@ -265,11 +304,14 @@ export async function getBlockedIps(): Promise<{
  * AUTO_BLOCK_WINDOW_SECONDS, it gets auto-blocked for
  * AUTO_BLOCK_DURATION_SECONDS.
  *
- * Called from the rate-limit `onExceeded` callback.
+ * Called from the rate-limit `onExceeded` callback, for ANONYMOUS writes only: signed-in people, `/auth/*` and reads
+ * never earn strikes (libs/rate-limiting.ts). When a ban starts, the ops Telegram chat is told once (deduped per
+ * address; a silent no-op without TELEGRAM_ALERT_*).
  *
  * @param ip - IP address that violated rate limit
+ * @param hit - the request that was refused (method + route pattern), named in the log and the alert
  */
-export async function recordRateLimitViolation(ip: string): Promise<void> {
+export async function recordRateLimitViolation(ip: string, hit?: { method: string; route: string }): Promise<void> {
   // Never auto-block infrastructure addresses (loopback / private / link-local /
   // Traefik-Docker internal). A shared proxy IP getting auto-blocked would lock
   // out every real user behind it. Public client IPs proceed as normal.
@@ -294,9 +336,20 @@ export async function recordRateLimitViolation(ip: string): Promise<void> {
       await redis.zadd(AUTO_BLOCKED_KEY, expiresAt, ip);
       await redis.del(key); // Reset violation counter
 
+      const lastHit = hit ? `${hit.method} ${hit.route}` : 'unknown';
       logger.warn(
-        { ip, violations: count, blockedForSeconds: AUTO_BLOCK_DURATION_SECONDS },
+        { ip, violations: count, blockedForSeconds: AUTO_BLOCK_DURATION_SECONDS, lastHit },
         '[IP-BLOCK] Auto-blocked IP due to excessive rate-limit violations',
+      );
+      // sendOpsAlert never throws and is a silent no-op where the alert bot is not configured (dev, CI).
+      await sendOpsAlert(
+        `🚫 <b>${escapeTelegramHtml(alertSourceName())} auto-banned an address</b>\n`
+          + `IP: <code>${escapeTelegramHtml(ip)}</code>\n`
+          + `For ${Math.round(AUTO_BLOCK_DURATION_SECONDS / 60)} min after ${count} refused anonymous writes in `
+          + `${Math.round(AUTO_BLOCK_WINDOW_SECONDS / 60)} min\n`
+          + `Last: <code>${escapeTelegramHtml(lastHit)}</code>\n`
+          + 'Signed-in people at this address still get through. Lift it early from the admin blocked-IP list.',
+        { dedupeKey: `ip-block:${ip}` },
       );
     }
   } catch {

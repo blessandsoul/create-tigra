@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { getRedis } from '@libs/redis.js';
 import { prisma } from '@libs/prisma.js';
-import { blockIp, getIpBlock, pruneExpiredAutoBlocks, recordRateLimitViolation, syncBlockedIpsToRedis, unblockIp } from '../ip-block.js';
+import { sendOpsAlert } from '@libs/observability/ops-alert.js';
+import { blockIp, getIpBlock, ipBlockRefusal, pruneExpiredAutoBlocks, recordRateLimitViolation, syncBlockedIpsToRedis, unblockIp } from '../ip-block.js';
 
 // Self-contained env so ip-block.ts can read its threshold constants at import
 // time without loading/validating the real environment.
@@ -26,6 +27,8 @@ vi.mock('@libs/prisma.js', () => ({
 }));
 
 vi.mock('@libs/redis.js');
+// The Telegram sender is its own tested module; here only "was the ops chat told, once, with what" matters.
+vi.mock('@libs/observability/ops-alert.js', () => ({ sendOpsAlert: vi.fn(async () => true) }));
 vi.mock('@libs/logger.js', () => ({
   logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() },
 }));
@@ -33,6 +36,7 @@ vi.mock('@libs/logger.js', () => ({
 const redisMock = {
   get: vi.fn(),
   eval: vi.fn(),
+  del: vi.fn(),
   zadd: vi.fn(),
   incr: vi.fn(),
   expire: vi.fn(),
@@ -209,3 +213,67 @@ describe('pruneExpiredAutoBlocks', () => {
   });
 });
 
+// The request guard fix (Tornike, 17 Dec 2026): XG's office was banned on the aiCHATS server for 49 minutes and nobody
+// knew until the client complained. A ban now tells the ops chat, and the door lets signed-in people through an
+// automatic ban (a manual block still stops everyone).
+describe('a ban tells the ops chat', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getRedis).mockReturnValue(redisMock as never);
+  });
+
+  it('tells the ops chat once when it bans, naming the server, the address and what was hit', async () => {
+    redisMock.incr.mockResolvedValue(20);
+
+    await recordRateLimitViolation('81.16.252.7', { method: 'POST', route: '/api/v1/users/me' });
+
+    expect(redisMock.zadd).toHaveBeenCalledOnce();
+    expect(sendOpsAlert).toHaveBeenCalledOnce();
+    const [text, options] = vi.mocked(sendOpsAlert).mock.calls[0]!;
+    expect(text).toContain('auto-banned an address');
+    expect(text).toContain('81.16.252.7');
+    expect(text).toContain('POST /api/v1/users/me');
+    expect(text).toContain('60 min');
+    expect(options).toEqual({ dedupeKey: 'ip-block:81.16.252.7' });
+  });
+
+  it('does not alert while an address is only collecting strikes', async () => {
+    redisMock.incr.mockResolvedValue(3);
+    await recordRateLimitViolation('81.16.252.7', { method: 'POST', route: '/api/v1/users/me' });
+    expect(sendOpsAlert).not.toHaveBeenCalled();
+  });
+
+  it('escapes what it was hit with before it reaches Telegram HTML', async () => {
+    redisMock.incr.mockResolvedValue(20);
+    await recordRateLimitViolation('81.16.252.7', { method: 'POST', route: '/x/<b>bold</b>&' });
+    const [text] = vi.mocked(sendOpsAlert).mock.calls[0]!;
+    expect(text).toContain('/x/&lt;b&gt;bold&lt;/b&gt;&amp;');
+    expect(text).not.toContain('<b>bold</b>');
+  });
+});
+
+describe('ipBlockRefusal: what the door answers for a block', () => {
+  it('lets everyone through when the address is not blocked', () => {
+    expect(ipBlockRefusal({ blocked: false }, false)).toBeNull();
+    expect(ipBlockRefusal({ blocked: false }, true)).toBeNull();
+  });
+
+  it('stops everyone, signed in or not, at a manual (permanent) block', () => {
+    for (const signedIn of [false, true]) {
+      const refusal = ipBlockRefusal({ blocked: true, permanent: true }, signedIn);
+      expect(refusal).toMatchObject({ statusCode: 403, code: 'IP_BLOCKED', message: 'Access from your network is blocked.' });
+    }
+  });
+
+  it('lets a signed-in person through an automatic ban', () => {
+    expect(ipBlockRefusal({ blocked: true, permanent: false, retryAfterSeconds: 3600 }, true)).toBeNull();
+  });
+
+  it('refuses an anonymous caller at an automatic ban and says when to come back', () => {
+    const refusal = ipBlockRefusal({ blocked: true, permanent: false, retryAfterSeconds: 3600 }, false);
+    expect(refusal).toMatchObject({
+      statusCode: 403, code: 'IP_BLOCKED', retryAfterSeconds: 3600,
+      message: 'Too many requests from your network. Try again in 60 minutes.',
+    });
+  });
+});

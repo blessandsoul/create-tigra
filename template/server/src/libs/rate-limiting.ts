@@ -3,8 +3,10 @@
  *
  * - registerRateLimiting(): the onRoute hook that gives every route without its own
  *   limit DEFAULT_LIMIT (own counter per route), then @fastify/rate-limit keyed on the
- *   verified visitor IP. Over-limit requests on non-auth routes earn IP auto-block
- *   strikes; every 429 is a TooManyRequestsError carrying retryAfterSeconds.
+ *   signed-in person (`request.guardPerson`, libs/request-person.ts), or on the verified
+ *   visitor IP for anonymous traffic and for every write under /api/v1/auth/. Only
+ *   ANONYMOUS over-limit WRITES on non-auth routes earn IP auto-block strikes (request
+ *   guard fix, 17 Dec 2026); every 429 is a TooManyRequestsError carrying retryAfterSeconds.
  * - registerNotFoundHandler(): unknown URLs answer in the error envelope and share one
  *   DEFAULT counter per IP (scanners get 429, then strikes).
  *
@@ -21,6 +23,7 @@ import { getClientIp } from '@libs/client-ip.js';
 import { isAuthPath } from '@libs/auth-path.js';
 import { recordRateLimitViolation } from '@libs/ip-block.js';
 import { logger } from '@libs/logger.js';
+import { isReadOnlyMethod } from '@libs/read-only-method.js';
 import { TooManyRequestsError, describeWait } from '@shared/errors/errors.js';
 import { errorResponse } from '@shared/responses/successResponse.js';
 
@@ -35,6 +38,21 @@ export const MONITORING_PATHS = new Set(['/api/v1/health', '/api/v1/ready', '/ap
 /** Public static files (avatars): cheap file reads, never rate limited. */
 export function isUploadsPath(url: string): boolean {
   return url.startsWith('/uploads/');
+}
+
+/**
+ * Who an allowance belongs to (request guard fix, 17 Dec 2026). A signed-in person gets their OWN allowance
+ * (`person:<key>`), so colleagues behind one office address never use up each other's. Anonymous traffic is keyed on
+ * the verified visitor address (never one the visitor wrote itself, src/libs/client-ip.ts).
+ *
+ * Exception: every request that changes something under /api/v1/auth/ (login, register, refresh, password reset,
+ * logout, and the email-verification module's routes) counts per ADDRESS even for a signed-in caller. Holding one
+ * session must never buy a fresh allowance of password or code guesses. By path, so auth routes added later (the
+ * module installers add some) are covered without a per-route setting.
+ */
+export function rateLimitKey(request: FastifyRequest): string {
+  if (request.guardPerson && !(isAuthPath(request) && !isReadOnlyMethod(request))) return `person:${request.guardPerson}`;
+  return getClientIp(request);
 }
 
 export interface RateLimitingOptions {
@@ -70,14 +88,22 @@ export async function registerRateLimiting(app: FastifyInstance, options: RateLi
     // Only routes in the authenticated admin scope can set this decision. The
     // allowlist skips both the quota and its onExceeded strike for those requests.
     allowList: isAuthorizedAdminRequest,
-    // Key on the verified visitor address (one counter per real visitor, and never an
-    // address the visitor wrote itself) — see src/libs/client-ip.ts.
-    keyGenerator: (request: FastifyRequest) => getClientIp(request),
+    // The signed-in person, or the verified visitor address (rateLimitKey above).
+    keyGenerator: rateLimitKey,
     onExceeded: (request: FastifyRequest) => {
+      // A signed-in person who goes too fast is slowed down (429) and nothing more: never an
+      // IP ban strike. Bans are for anonymous abuse only.
+      if (request.guardPerson) return;
       // Auth routes keep their own per-route limit + account lockout; don't let a
       // mistyped password arm the IP-wide auto-ban.
       if (isAuthPath(request)) return;
-      void recordRateLimitViolation(getClientIp(request));
+      // Reads are still throttled (429) but never escalate to the cross-route ban
+      // (libs/read-only-method.ts).
+      if (isReadOnlyMethod(request)) return;
+      void recordRateLimitViolation(getClientIp(request), {
+        method: request.method,
+        route: request.routeOptions?.url ?? request.url.split('?')[0]!,
+      });
     },
     // Thrown, so it reaches the app's error handler like any AppError.
     errorResponseBuilder: (_request, context) => {

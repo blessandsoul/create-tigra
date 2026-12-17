@@ -97,6 +97,15 @@ const envSchema = z.object({
   IP_AUTO_BLOCK_WINDOW_SECONDS: optionalEnv(z.coerce.number().int().min(1).default(300)),
   IP_AUTO_BLOCK_DURATION_SECONDS: optionalEnv(z.coerce.number().int().min(1).default(3600)),
 
+  // --- Operator ALERTS to an internal Telegram chat (Optional; src/libs/observability/ops-alert.ts) ---
+  // Says when an address is auto-blocked, so you hear about a ban before your customer tells you (request guard fix,
+  // 17 Dec 2026). ALL optional: with the token or the chat id unset the alert is a silent no-op (dev, CI, tests).
+  TELEGRAM_ALERT_BOT_TOKEN: optionalEnv(z.string().min(1).optional()),
+  // Group/channel ids are negative big numbers: kept a STRING (no number coercion, no precision or sign issues).
+  TELEGRAM_ALERT_CHAT_ID: optionalEnv(z.string().min(1).optional()),
+  // Optional forum topic (message thread) inside the alert chat; a real value is a positive integer.
+  TELEGRAM_ALERT_TOPIC_ID: optionalEnv(z.coerce.number().int().positive().optional()),
+
   // --- File Upload ---
   MAX_FILE_SIZE_MB: optionalEnv(z.coerce.number().min(1).max(100).default(10)),
 

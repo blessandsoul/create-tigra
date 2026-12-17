@@ -18,7 +18,8 @@ import { fileStorageService } from '@libs/storage/file-storage.service.js';
 import { MULTIPART_LIMITS } from '@libs/storage/file-validator.js';
 import { registerJobs } from '@jobs/index.js';
 import { RATE_LIMIT_ENABLED } from '@config/rate-limit.config.js';
-import { getIpBlock, syncBlockedIpsToRedis } from '@libs/ip-block.js';
+import { getIpBlock, ipBlockRefusal, syncBlockedIpsToRedis } from '@libs/ip-block.js';
+import { registerGuardPerson } from '@libs/request-person.js';
 import { MONITORING_PATHS, registerNotFoundHandler, registerRateLimiting } from '@libs/rate-limiting.js';
 import { getRedis, onRedisReady } from '@libs/redis.js';
 import { getClientIp, TRUSTED_PROXY_RANGES } from '@libs/client-ip.js';
@@ -26,7 +27,7 @@ import { isOriginAllowed } from '@libs/origin-check.js';
 import { registerErrorHandler } from '@libs/error-handler.js';
 import { registerHealthRoutes } from '@libs/health-routes.js';
 import { requestIdFrom } from '@libs/request-id.js';
-import { ForbiddenError, describeWait } from '@shared/errors/errors.js';
+import { ForbiddenError } from '@shared/errors/errors.js';
 import {
   serializerCompiler,
   validatorCompiler,
@@ -115,6 +116,11 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   // Initialize auth helpers after JWT plugin is registered
   initAuth(app);
 
+  // Who is this (request guard fix, 17 Dec 2026): names the signed-in person from a valid session, AFTER the cookie
+  // and JWT plugins (the cookie must already be parsed) and before the IP-block check below. The route-level
+  // rate-limit hooks run after every application hook, so they see it too. Grants nothing.
+  registerGuardPerson(app);
+
   // Dev-only: count Prisma queries per request → X-Query-Count header (N+1 signal for perf-tester).
   // No-op in production. Registered early so its onRequest store is entered before any query runs.
   registerQueryCounter(app);
@@ -184,21 +190,15 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     reply.header('x-request-id', request.id);
   });
 
-  // --- IP Block Check (runs before everything else) ---
+  // --- IP Block Check (runs before everything else except naming the person) ---
+  // A manual block stops everyone; an automatic ban stops only anonymous traffic and says when to come back
+  // (ipBlockRefusal, request guard fix of 17 Dec 2026). `request.guardPerson` was set by registerGuardPerson above.
   app.addHook('onRequest', async (request: FastifyRequest) => {
     if (MONITORING_PATHS.has(request.url.split('?')[0])) {
       return; // never block health probes
     }
-    const block = await getIpBlock(getClientIp(request));
-    if (!block.blocked) return;
-    if (block.permanent) {
-      throw new ForbiddenError('Access from your network is blocked.', 'IP_BLOCKED');
-    }
-    throw new ForbiddenError(
-      `Too many requests from your network. Try again in ${describeWait(block.retryAfterSeconds)}.`,
-      'IP_BLOCKED',
-      block.retryAfterSeconds,
-    );
+    const refusal = ipBlockRefusal(await getIpBlock(getClientIp(request)), request.guardPerson !== null);
+    if (refusal) throw refusal;
   });
 
   // --- CSRF defense-in-depth: Origin check on state-changing methods ---

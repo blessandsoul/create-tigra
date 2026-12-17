@@ -27,12 +27,21 @@ async function buildTestApp(redis?: Redis): Promise<FastifyInstance> {
     }
     return reply.status(500).send(errorResponse('INTERNAL_ERROR', error.message));
   });
+  // Stand-in for registerGuardPerson (libs/request-person.ts, tested on its own with real sessions):
+  // `Bearer person-*` is a signed-in person. app.ts registers the real one before the IP-block check.
+  app.decorateRequest('guardPerson', null);
+  app.addHook('onRequest', async (request) => {
+    const named = /^Bearer (person-\S+)$/u.exec(request.headers.authorization ?? '')?.[1];
+    request.guardPerson = named ? `user:${named}` : null;
+  });
   await registerRateLimiting(app, redis ? { redis } : {});
   registerNotFoundHandler(app);
   app.get('/api/v1/live', { config: { rateLimit: false } }, async () => ({ ok: true }));
   app.get('/api/v1/plain-a', async () => ({ ok: true })); // no own limit → DEFAULT
   app.get('/api/v1/plain-b', async () => ({ ok: true }));
   app.get('/api/v1/own', { config: { rateLimit: { max: 2, timeWindow: 60_000 } } }, async () => ({ ok: true }));
+  app.post('/api/v1/own-write', { config: { rateLimit: { max: 2, timeWindow: 60_000 } } }, async () => ({ ok: true }));
+  app.get('/api/v1/auth/me', { config: { rateLimit: { max: 2, timeWindow: 60_000 } } }, async () => ({ ok: true }));
   app.post('/api/v1/auth/login', { config: { rateLimit: { max: 2, timeWindow: 60_000 } } }, async () => ({ ok: true }));
   app.get('/uploads/*', async (_request, reply) => reply.callNotFound()); // stands in for @fastify/static
   await app.ready();
@@ -44,8 +53,9 @@ function hit(
   url: string,
   ip = VISITOR,
   method: 'GET' | 'POST' = 'GET',
+  bearer?: string,
 ): Promise<LightMyRequestResponse> {
-  return app.inject({ method, url, remoteAddress: ip });
+  return app.inject({ method, url, remoteAddress: ip, ...(bearer ? { headers: { authorization: `Bearer ${bearer}` } } : {}) });
 }
 
 async function hitTimes(app: FastifyInstance, url: string, times: number, ip = VISITOR): Promise<number[]> {
@@ -106,10 +116,16 @@ describe('rate limiting wiring (src/libs/rate-limiting.ts)', () => {
     expect((await hitTimes(app, '/uploads/users/1/avatar/missing.webp', 500)).every((s) => s === 404)).toBe(true);
   });
 
-  it('records an auto-block strike for an over-limit request on a normal route', async () => {
-    await hitTimes(app, '/api/v1/own', 4);
+  it('records an auto-block strike, naming the route, for an anonymous over-limit write', async () => {
+    for (let i = 0; i < 4; i++) await hit(app, '/api/v1/own-write', VISITOR, 'POST');
     expect(recordRateLimitViolation).toHaveBeenCalledTimes(2); // requests 3 and 4
-    expect(recordRateLimitViolation).toHaveBeenCalledWith(VISITOR);
+    expect(recordRateLimitViolation).toHaveBeenCalledWith(VISITOR, { method: 'POST', route: '/api/v1/own-write' });
+  });
+
+  // Request guard rule 2 (Tornike 17 Dec 2026): reads are slowed down, never escalated to an IP ban.
+  it('records no strike for anonymous over-limit reads', async () => {
+    expect(await hitTimes(app, '/api/v1/own', 4)).toEqual([200, 200, 429, 429]);
+    expect(recordRateLimitViolation).not.toHaveBeenCalled();
   });
 
   it('records no strike for over-limit requests on auth routes', async () => {
@@ -142,5 +158,60 @@ describe('describeWait', () => {
     expect(describeWait(61)).toBe('2 minutes');
     expect(describeWait(900)).toBe('15 minutes');
     expect(describeWait(0)).toBe('1 second');
+  });
+});
+
+// Request guard rule 1 (Tornike 17 Dec 2026): XG's office (one shared address) was banned on the aiCHATS server because
+// staff counted as one visitor. A signed-in person has their own allowance and never earns a ban strike; anonymous
+// traffic is still counted by address.
+describe('signed-in people are limited as people, not as their address', () => {
+  let app: FastifyInstance;
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    app = await buildTestApp();
+  });
+  afterEach(async () => { await app.close(); });
+
+  const write = async (ip: string, bearer?: string): Promise<number> => (await hit(app, '/api/v1/own-write', ip, 'POST', bearer)).statusCode;
+
+  it('slows a fast signed-in person down without earning a ban strike', async () => {
+    expect([await write(VISITOR, 'person-a'), await write(VISITOR, 'person-a'), await write(VISITOR, 'person-a')]).toEqual([200, 200, 429]);
+    expect(recordRateLimitViolation).not.toHaveBeenCalled();
+  });
+
+  it('gives two colleagues at one address their own allowance', async () => {
+    await write(VISITOR, 'person-a');
+    await write(VISITOR, 'person-a');
+    expect(await write(VISITOR, 'person-a')).toBe(429);
+    expect(await write(VISITOR, 'person-b')).toBe(200);
+  });
+
+  it('keeps one allowance for one person on two addresses', async () => {
+    await write(VISITOR, 'person-a');
+    await write(VISITOR, 'person-a');
+    expect(await write(OTHER_VISITOR, 'person-a')).toBe(429);
+  });
+
+  it('treats a Bearer token that names nobody as anonymous (counted by address, strikes recorded)', async () => {
+    await write(VISITOR, 'junk');
+    await write(VISITOR, 'junk');
+    expect(await write(VISITOR, 'junk')).toBe(429);
+    expect(recordRateLimitViolation).toHaveBeenCalledOnce();
+  });
+
+  it('counts GET /auth/me per person (a whole office shared one count before)', async () => {
+    await hit(app, '/api/v1/auth/me', VISITOR, 'GET', 'person-a');
+    await hit(app, '/api/v1/auth/me', VISITOR, 'GET', 'person-a');
+    expect((await hit(app, '/api/v1/auth/me', VISITOR, 'GET', 'person-a')).statusCode).toBe(429);
+    expect((await hit(app, '/api/v1/auth/me', VISITOR, 'GET', 'person-b')).statusCode).toBe(200);
+  });
+
+  // Holding a session must never buy more password guesses: every write under /api/v1/auth/ counts per address.
+  it("counts a signed-in caller's logins together with everyone else's at that address", async () => {
+    await hit(app, '/api/v1/auth/login', VISITOR, 'POST', 'person-a');
+    await hit(app, '/api/v1/auth/login', VISITOR, 'POST', 'person-b');
+    expect((await hit(app, '/api/v1/auth/login', VISITOR, 'POST')).statusCode).toBe(429);
+    expect((await hit(app, '/api/v1/auth/login', OTHER_VISITOR, 'POST', 'person-a')).statusCode).toBe(200);
+    expect(recordRateLimitViolation).not.toHaveBeenCalled();
   });
 });

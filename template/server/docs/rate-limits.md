@@ -4,7 +4,8 @@ Everything that slows down or stops a visitor, in one place. The limits themselv
 
 ## How counting works
 
-- **Per visitor IP.** The key is the verified client IP (`getClientIp`, see `src/libs/client-ip.ts`), never an address the visitor wrote into a header.
+- **Per person when signed in, per visitor IP otherwise.** A request with a valid session (the `access_token` cookie or a Bearer token: signature, expiry and a login session) is counted as `person:user:<id>` (`src/libs/request-person.ts`), so colleagues behind one office address never share an allowance. Anonymous traffic is keyed on the verified client IP (`getClientIp`, see `src/libs/client-ip.ts`), never an address the visitor wrote into a header.
+- **Sign-in routes always count per IP.** Every request that changes something under `/api/v1/auth/` (login, register, refresh, password reset, logout, email verification) is counted per address even for a signed-in caller, so holding a session never buys more password guesses (`rateLimitKey` in `src/libs/rate-limiting.ts`).
 - **Per route.** Every route keeps its own counter, even when two routes share a limit entry.
 - **Shared across server processes.** Counters live in Redis.
 - **Every "slow down" answer says how long to wait** in `retryAfterSeconds` (whole seconds) inside the JSON body. The client runs on another origin and CORS does not expose the `Retry-After` header to it.
@@ -74,10 +75,12 @@ This is separate from the route limits, and counted per **email + IP pair**. An 
 
 ## IP auto-block
 
-- Every request **over a limit** on a non-auth route records one strike against the IP. Requests to `/api/v1/auth/*` add no strikes, so a mistyped password can never ban a whole network.
+- Every **anonymous write over a limit** on a non-auth route records one strike against the IP. No strikes from: a signed-in caller, reads (GET/HEAD/OPTIONS) and `/api/v1/auth/*` (so a mistyped password can never ban a whole network).
+- **An automatic block stops only anonymous callers.** A signed-in person at a blocked address still gets through: on 17 Dec 2026 an automatic ban took a customer's whole office off a server built on this template for 49 minutes.
+- **A block tells your ops Telegram chat** once, naming the app by `CLIENT_URL`'s host (`src/libs/observability/ops-alert.ts`, optional `TELEGRAM_ALERT_BOT_TOKEN` / `TELEGRAM_ALERT_CHAT_ID` / `TELEGRAM_ALERT_TOPIC_ID`; silent when unset).
 - `IP_AUTO_BLOCK_THRESHOLD` strikes (default 20) within `IP_AUTO_BLOCK_WINDOW_SECONDS` (default 300) block the IP on **every** route for `IP_AUTO_BLOCK_DURATION_SECONDS` (default 3600). The answer is `403 IP_BLOCKED` with `retryAfterSeconds`.
 - Private, loopback and reserved addresses (your own proxy) are never auto-blocked. Health probes are never blocked.
-- Admins can add permanent blocks (`/admin/blocked-ips`). Those answer `403 IP_BLOCKED` "Access from your network is blocked." with no wait time.
+- Admins can add permanent blocks (`/admin/blocked-ips`). Those stop everyone, signed in or not, and answer `403 IP_BLOCKED` "Access from your network is blocked." with no wait time.
 
 Before you shorten a window, read the note at the top of `rate-limit.config.ts`. A client that keeps hammering a short-window route after its 429 bans itself within minutes.
 
@@ -144,6 +147,17 @@ On a correct setup this never happens. The server logs `[CLIENT-IP] Cloudflare r
 - **IP blocks are single addresses.** An IPv6 visitor usually controls a whole /64 network and can switch to another address in it, so blocking one IPv6 address only slows such a visitor down. Ranges (CIDR) are not supported. Blocks are stored in one canonical spelling, so `2001:DB8::1` and `2001:0db8:0:0::1` are the same block. An admin cannot block their own current address, nor a private or reserved one.
 
 ## Porting to an app made with an older create-tigra
+
+**The request guard (people, strikes, bans, alert; 17 Dec 2026).** For an app that already has the rate-limit setup below:
+
+1. Copy `src/libs/request-person.ts`, `src/libs/read-only-method.ts` and `src/libs/observability/ops-alert.ts`.
+2. `src/libs/rate-limiting.ts`: `rateLimitKey` as the `keyGenerator`, and the `onExceeded` early returns for `request.guardPerson` and reads, passing `{ method, route }` to `recordRateLimitViolation`.
+3. `src/libs/ip-block.ts`: `ipBlockRefusal`, and the `hit` argument with the alert in `recordRateLimitViolation`.
+4. `app.ts`: `registerGuardPerson(app)` right after the cookie and JWT plugins, and the IP-block hook through `ipBlockRefusal`.
+5. `TELEGRAM_ALERT_*` in `src/config/env.ts` and `.env.example`, and the Telegram filter in `src/libs/observability/sentry.ts`.
+6. If the app's sessions differ (another cookie name, Bearer tokens from another issuer), change only `resolveGuardPerson`: it must name a person from a real signature check and nothing else.
+
+**The rate-limit setup itself (5.0):**
 
 1. Copy `src/config/rate-limit.config.ts`, `src/libs/rate-limiting.ts` and `src/libs/email-quota.ts`. Then copy the `app.ts` changes (`registerRateLimiting`, `registerNotFoundHandler`, `rateLimit: false` on the health routes, `getIpBlock`), `TooManyRequestsError` and `retryAfterSeconds` in `shared/errors`, `errorResponse`, and the auth-service lockout.
 2. Replace `RATE_LIMIT_AUTH_LOGIN_MAX` / `RATE_LIMIT_AUTH_REGISTER_MAX` in every environment with `RATE_LIMIT_OVERRIDES`, for example `AUTH_LOGIN=100/15m`. Remember that the old variables are now ignored.

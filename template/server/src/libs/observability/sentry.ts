@@ -127,8 +127,11 @@ export function initSentry(): void {
       Sentry.fastifyIntegration({ shouldHandleError: () => false }),
     ],
     // Last line of defence for anything another integration still attaches.
-    beforeSend: (event) => scrubSentryEvent(event),
-    beforeSendTransaction: (event) => scrubSentryEvent(event),
+    // Telemetry of the ops alert's Telegram call is dropped whole: its bot token sits in the URL path
+    // (libs/observability/ops-alert.ts).
+    beforeSend: (event) => (containsTelegramBotUrl(event) ? null : scrubSentryEvent(event)),
+    beforeSendTransaction: (event) => (containsTelegramBotUrl(event) ? null : scrubSentryEvent(event)),
+    beforeBreadcrumb: (breadcrumb) => (containsTelegramBotUrl(breadcrumb) ? null : breadcrumb),
   });
 
   initialized = true;
@@ -136,3 +139,12 @@ export function initSentry(): void {
 }
 
 export { Sentry };
+
+/**
+ * Telemetry of a Telegram Bot API call. The bot token is part of the URL path (`/bot<token>/sendMessage`), so any
+ * breadcrumb, span or event naming that host could carry it. Unserializable context fails closed.
+ */
+export function containsTelegramBotUrl(value: unknown): boolean {
+  try { return /api\.telegram\.org/i.test(JSON.stringify(value) ?? ''); }
+  catch { return true; }
+}
