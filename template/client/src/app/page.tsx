@@ -62,7 +62,11 @@ export default function WelcomePage(): React.ReactElement {
             </Button>
           </div>
 
-          <p className="mt-auto pt-4 text-xs text-muted-foreground">Generated with create-tigra</p>
+          {/* Credit for the scaffold (create-tigra), not for the generated app. Goes away with this page. */}
+          <div className="mt-auto space-y-1 pt-4 text-xs text-muted-foreground">
+            <p>Generated with create-tigra</p>
+            <p>Created by Tornike Epitashvili, CTO of aiNOW LLC</p>
+          </div>
         </section>
 
         {/* The steps keep a readable width (max-w-xl) and sit in the middle of their column, so a wide screen shows
