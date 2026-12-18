@@ -30,8 +30,8 @@ export default function WelcomePage(): React.ReactElement {
         Layout. grid-cols-1 is minmax(0, 1fr): without it the single phone column grows to the widest command line and
         html/body (overflow-x: hidden) cut the page off on the right.
         From lg up both columns share three rows (1fr / auto / 1fr) through subgrid: the two content blocks sit in the
-        middle row, so the pair is centred vertically, the logo's top lines up with step 1 and the buttons' bottom
-        lines up with the last command (the steps spread to the taller block's height). The credit sits at the bottom
+        middle row, so the pair is centred vertically and both blocks share one centre line (the steps keep their own
+        40px spacing; stretching them to the left block's height left gaps far too wide). The credit sits at the bottom
         of the last row: the outer rows stay equal (pair exactly centred) whenever there is room for it, and on a
         short, narrow screen the last row grows to fit it instead of the credit covering the buttons.
       */}
@@ -81,7 +81,7 @@ export default function WelcomePage(): React.ReactElement {
 
         {/* The steps keep a readable width (max-w-xl), centred in their column. */}
         <div className="flex justify-center px-6 py-10 sm:px-10 lg:row-span-3 lg:grid lg:grid-rows-subgrid lg:justify-items-center lg:px-14 lg:py-8">
-          <ol className="flex w-full max-w-xl flex-col gap-10 lg:row-start-2 lg:justify-between">
+          <ol className="flex w-full max-w-xl flex-col gap-10 lg:row-start-2 lg:self-center">
             {/* The template ships the sign-in forms but no pages (see the client README), so step 1 names the files to
                 create rather than linking to pages that do not exist yet. */}
             <Step number={1} title="Add sign-up and sign-in pages">
