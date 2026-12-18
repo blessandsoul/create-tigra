@@ -26,53 +26,62 @@ export default function WelcomePage(): React.ReactElement {
     <main className="relative min-h-dvh">
       <ThemeToggle className="absolute top-5 right-5 z-10" />
 
-      {/* grid-cols-1 is minmax(0, 1fr): without it the single phone column grows to the widest command line and
-          html/body (overflow-x: hidden) cut the page off on the right. */}
-      <div className="grid min-h-dvh grid-cols-1 lg:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)]">
-        <section className="flex flex-col gap-5 border-b border-border px-6 pt-20 pb-10 sm:px-10 lg:border-r lg:border-b-0 lg:px-14 lg:py-16">
-          {/* The template's logo, shown in greyscale to fit the black-and-white theme (inverted in dark mode). */}
-          <Image
-            src="/logo.png"
-            alt={`${APP_NAME} logo`}
-            width={72}
-            height={72}
-            priority
-            className="size-10 object-contain mix-blend-multiply grayscale contrast-125 dark:mix-blend-screen dark:invert"
-          />
+      {/*
+        Layout. grid-cols-1 is minmax(0, 1fr): without it the single phone column grows to the widest command line and
+        html/body (overflow-x: hidden) cut the page off on the right.
+        From lg up both columns share three rows (1fr / auto / 1fr) through subgrid: the two content blocks sit in the
+        middle row, so the pair is centred vertically, the logo's top lines up with step 1 and the buttons' bottom
+        lines up with the last command (the steps spread to the taller block's height). The credit sits at the bottom
+        of the last row: the outer rows stay equal (pair exactly centred) whenever there is room for it, and on a
+        short, narrow screen the last row grows to fit it instead of the credit covering the buttons.
+      */}
+      <div className="grid min-h-dvh grid-cols-1 lg:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] lg:grid-rows-[1fr_auto_1fr]">
+        <section className="flex flex-col gap-10 border-b border-border px-6 pt-20 pb-10 sm:px-10 lg:row-span-3 lg:grid lg:grid-rows-subgrid lg:gap-0 lg:border-r lg:border-b-0 lg:px-14 lg:py-8">
+          <div className="flex flex-col gap-5 lg:row-start-2">
+            {/* The template's logo. public/logo.png and the favicon (src/app/icon.png) are the same greyscale file;
+                dark mode inverts it here. */}
+            <Image
+              src="/logo.png"
+              alt={`${APP_NAME} logo`}
+              width={112}
+              height={112}
+              priority
+              className="size-14 object-contain dark:invert"
+            />
 
-          <h1 className="text-[2.5rem] leading-[0.98] font-semibold tracking-[-0.045em] text-balance md:text-5xl lg:text-[3.5rem]">
-            {APP_NAME} is ready to build on.
-          </h1>
-          <p className="max-w-[40ch] text-[15.5px] leading-relaxed text-muted-foreground">
-            Everything it needs is checked below. Then three steps take you to your own first page.
-          </p>
+            <h1 className="text-[2.5rem] leading-[0.98] font-semibold tracking-[-0.045em] text-balance md:text-5xl lg:text-[3.5rem]">
+              {APP_NAME} is ready to build on.
+            </h1>
+            <p className="max-w-[40ch] text-[15.5px] leading-relaxed text-muted-foreground">
+              Everything it needs is checked below. Then three steps take you to your own first page.
+            </p>
 
-          <StackStatus />
+            <StackStatus />
 
-          <div className="flex flex-wrap gap-2.5">
-            <Button asChild size="lg" className="rounded-full">
-              <a href="https://github.com/blessandsoul/create-tigra" target="_blank" rel="noopener noreferrer">
-                Read the docs
-              </a>
-            </Button>
-            <Button asChild size="lg" variant="outline" className="rounded-full">
-              <a href="https://github.com/blessandsoul/create-tigra/issues" target="_blank" rel="noopener noreferrer">
-                Report an issue
-              </a>
-            </Button>
+            <div className="flex flex-wrap gap-2.5">
+              <Button asChild size="lg" className="rounded-full">
+                <a href="https://github.com/blessandsoul/create-tigra" target="_blank" rel="noopener noreferrer">
+                  Read the docs
+                </a>
+              </Button>
+              <Button asChild size="lg" variant="outline" className="rounded-full">
+                <a href="https://github.com/blessandsoul/create-tigra/issues" target="_blank" rel="noopener noreferrer">
+                  Report an issue
+                </a>
+              </Button>
+            </div>
           </div>
 
           {/* Credit for the scaffold (create-tigra), not for the generated app. Goes away with this page. */}
-          <div className="mt-auto space-y-1 pt-4 text-xs text-muted-foreground">
+          <div className="space-y-1 text-xs text-muted-foreground lg:row-start-3 lg:self-end lg:pt-4">
             <p>Generated with create-tigra</p>
             <p>Created by Tornike Epitashvili, CTO of aiNOW LLC</p>
           </div>
         </section>
 
-        {/* The steps keep a readable width (max-w-xl) and sit in the middle of their column, so a wide screen shows
-            a centred block instead of command lines stretched across the page. */}
-        <div className="flex items-center justify-center px-6 py-10 sm:px-10 lg:px-14 lg:py-16">
-          <ol className="grid w-full max-w-xl gap-10">
+        {/* The steps keep a readable width (max-w-xl), centred in their column. */}
+        <div className="flex justify-center px-6 py-10 sm:px-10 lg:row-span-3 lg:grid lg:grid-rows-subgrid lg:justify-items-center lg:px-14 lg:py-8">
+          <ol className="flex w-full max-w-xl flex-col gap-10 lg:row-start-2 lg:justify-between">
             {/* The template ships the sign-in forms but no pages (see the client README), so step 1 names the files to
                 create rather than linking to pages that do not exist yet. */}
             <Step number={1} title="Add sign-up and sign-in pages">

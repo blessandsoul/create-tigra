@@ -14,7 +14,8 @@ project along, port the changes you need; the guides in [docs/](docs/) cover the
   (`/health`), each with its response time and a one-line fix when it fails. Right: three first steps (add the
   sign-in pages, make yourself an admin, replace this page) with copyable commands. To remove it, replace
   `client/src/app/page.tsx` and delete `client/src/features/welcome/`. The theme toggle is now a small round
-  sun/moon button.
+  sun/moon button. The logo (`client/public/logo.png`) and the favicon (`client/src/app/icon.png`) are now the same
+  greyscale image.
 
 ## 5.1.0 (2026-12-18)
 
