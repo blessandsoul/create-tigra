@@ -164,20 +164,25 @@ describe('IP blocks', () => {
     }
   });
 
-  it('one canonical spelling: stored and in Redis as 2001:db8::1; another spelling → 409; mapped IPv4 → plain IPv4', async () => {
+  // An IPv6 address is blocked as its /64 (addressKey, libs/ip-address.ts): anyone with a /64 can pick a new address
+  // in it for every request, so blocking one address alone would stop nobody.
+  it('one key per IPv6 /64: stored and in Redis as 2001:db8::; any address of that /64 → 409; mapped IPv4 → plain IPv4', async () => {
     const r = await call(app, 'POST', '/admin/blocked-ips', { jar: admin.jar, payload: { ip: '2001:0DB8:0000::0001' } });
-    expect([r.status, r.body?.data?.ip]).toEqual([201, '2001:db8::1']);
-    expect((await (await db()).blockedIp.findMany({ where: { ip: { startsWith: '2001:' } } })).map((b) => b.ip)).toContain('2001:db8::1');
-    expect(await blocked('2001:db8::1')).toBe(true);
-    const dup = await call(app, 'POST', '/admin/blocked-ips', { jar: admin.jar, payload: { ip: '2001:db8::1' } });
-    expect([dup.status, dup.code]).toEqual([409, 'IP_ALREADY_BLOCKED']);
+    expect([r.status, r.body?.data?.ip]).toEqual([201, '2001:db8::']);
+    expect((await (await db()).blockedIp.findMany({ where: { ip: { startsWith: '2001:' } } })).map((b) => b.ip)).toContain('2001:db8::');
+    expect(await blocked('2001:db8::')).toBe(true);
+    for (const ip of ['2001:db8::1', '2001:db8::ffff']) {
+      const dup = await call(app, 'POST', '/admin/blocked-ips', { jar: admin.jar, payload: { ip } });
+      expect([ip, dup.status, dup.code]).toEqual([ip, 409, 'IP_ALREADY_BLOCKED']);
+    }
     const mapped = await call(app, 'POST', '/admin/blocked-ips', { jar: admin.jar, payload: { ip: '::ffff:203.0.113.7' } });
     expect([mapped.status, mapped.body?.data?.ip]).toEqual([201, '203.0.113.7']);
 
+    // Unblocking by any address of the /64, in any spelling, lifts the whole /64.
     const un = await call(app, 'DELETE', `/admin/blocked-ips/${encodeURIComponent('2001:DB8::1')}`, { jar: admin.jar });
     expect(un.status).toBe(200);
-    expect(await (await db()).blockedIp.count({ where: { ip: '2001:db8::1' } })).toBe(0);
-    expect(await blocked('2001:db8::1')).toBe(false);
+    expect(await (await db()).blockedIp.count({ where: { ip: '2001:db8::' } })).toBe(0);
+    expect(await blocked('2001:db8::')).toBe(false);
     expect((await call(app, 'DELETE', '/admin/blocked-ips/not-an-ip', { jar: admin.jar })).status).toBe(422);
     await call(app, 'DELETE', '/admin/blocked-ips/203.0.113.7', { jar: admin.jar });
   });
@@ -188,13 +193,15 @@ describe('IP blocks', () => {
     await call(app, 'DELETE', '/admin/blocked-ips/203.0.113.50', { jar: admin.jar });
   });
 
-  it('a block typed one way stops the same address written another way (403 IP_BLOCKED); a neighbour is not blocked', async () => {
+  it('a block typed one way stops its whole /64 in any spelling (403 IP_BLOCKED); the next /64 is not blocked', async () => {
     await call(app, 'POST', '/admin/blocked-ips', { jar: admin.jar, payload: { ip: '2001:0db8::abcd' } });
     // app.inject comes from 127.0.0.1, a trusted proxy hop, so X-Forwarded-For is believed.
     const hit = await call(app, 'GET', '/auth/me', { headers: { 'x-forwarded-for': '2001:db8:0:0:0:0:0:abcd' } });
     expect([hit.status, hit.code]).toEqual([403, 'IP_BLOCKED']);
-    const neighbour = await call(app, 'GET', '/auth/me', { headers: { 'x-forwarded-for': '2001:db8::abce' } });
-    expect(neighbour.status).toBe(401);
+    const sameNetwork = await call(app, 'GET', '/auth/me', { headers: { 'x-forwarded-for': '2001:db8::abce' } });
+    expect([sameNetwork.status, sameNetwork.code]).toEqual([403, 'IP_BLOCKED']);
+    const nextNetwork = await call(app, 'GET', '/auth/me', { headers: { 'x-forwarded-for': '2001:db8:0:1::abcd' } });
+    expect(nextNetwork.status).toBe(401);
     await call(app, 'DELETE', `/admin/blocked-ips/${encodeURIComponent('2001:db8::abcd')}`, { jar: admin.jar });
   });
 });

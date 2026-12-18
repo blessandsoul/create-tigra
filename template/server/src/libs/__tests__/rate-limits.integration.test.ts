@@ -4,8 +4,9 @@
  * file): forgot-password emails one address at most 3 times an hour, and the
  * health probes are never limited while an ordinary route is.
  *
- * Kept short on purpose: every 429 counts as a violation for the client's
- * address, and enough of them would block it automatically. The file deletes
+ * Kept short on purpose: an anonymous write refused with 429 counts as a
+ * strike for the client's address, and enough of them would block it
+ * automatically. The file deletes
  * its limiter keys at the end, and checks the address was never blocked.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -31,12 +32,19 @@ afterAll(async () => {
 });
 
 describe('rate limits on', () => {
-  it('exempts a currently authorized admin after the anonymous quota is reached', async () => {
+  it('exempts a currently authorized admin after the anonymous quota is reached; a signed-in member does not use that quota up', async () => {
     const admin = await registerAdmin(app, 'quota-admin');
     const member = await registerUser(app, 'quota-member');
     const url = '/admin/stats';
-    const unauthorized = [await call(app, 'GET', url), await call(app, 'GET', url, { jar: member.jar }), await call(app, 'GET', url)];
-    expect(unauthorized.map((result) => result.status)).toEqual([401, 403, 429]);
+    // ADMIN_DEFAULT=2/1m. The member's request counts against the member (a signed-in person has their own
+    // allowance, libs/request-person.ts), not against the address, so only the third anonymous call is refused.
+    const unauthorized = [
+      await call(app, 'GET', url),
+      await call(app, 'GET', url, { jar: member.jar }),
+      await call(app, 'GET', url),
+      await call(app, 'GET', url),
+    ];
+    expect(unauthorized.map((result) => result.status)).toEqual([401, 403, 401, 429]);
     for (let request = 0; request < 3; request++) {
       expect((await call(app, 'GET', url, { jar: admin.jar })).status).toBe(200);
     }

@@ -16,6 +16,11 @@ project along, port the changes you need; the guides in [docs/](docs/) cover the
   `client/src/app/page.tsx` and delete `client/src/features/welcome/`. The theme toggle is now a small round
   sun/moon button, and the page credits create-tigra's author. The logo (`client/public/logo.png`) and the
   favicon (`client/src/app/icon.png`) are now the same greyscale image.
+- **Server integration tests follow the 5.1.0 request-guard rules.** Three of them still expected the old behaviour,
+  so `npm run test:integration` (and a generated project's CI) failed on 5.1.0: a signed-in member no longer uses up
+  the anonymous rate limit, and an IPv6 block covers its whole /64. To fix a 5.1.0 project, copy
+  `server/src/libs/__tests__/rate-limits.integration.test.ts` and
+  `server/src/modules/admin/__tests__/admin-actions.integration.test.ts` from this version.
 
 ## 5.1.0 (2026-12-18)
 
