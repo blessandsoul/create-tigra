@@ -80,14 +80,16 @@ Next.js client ── axios, httpOnly cookies ──▶ Fastify API  /api/v1/...
 | Sign-in wiring | `useAuth`, `useCurrentUser`, `AuthInitializer`, and the login, register and forgot-password form components: inline limit messages, the server's field errors under their fields, and a `?from=` redirect that only ever lands on your own site. Anonymous visitors make no API calls. |
 | Admin wiring | Hooks and services for stats, users and sessions, ready for your own admin screens. |
 | State | Redux Toolkit only for the signed-in user (one store per visitor), React Query for server data. |
-| Design system | Tailwind CSS v4, shadcn/ui, colour tokens for a light and a dark theme in `src/styles/themes/default.css` (next-themes switches them). |
+| Design system | Tailwind CSS v4, shadcn/ui, colour tokens for a light and a dark theme in `src/styles/themes/default.css` (next-themes switches them). The default palette is black and white, with colour only for status; change the values there to brand it. |
 | Components | Header, footer, layouts, links with smooth navigation, a safe image, confirm dialog, empty state, pagination, loading states, error and not-found pages. |
 | Testing | Vitest unit tests of the client's logic (session rules, the proxy, redirect safety, error parsing) with a coverage floor in CI. |
 
 ### Pages are yours
 
-Besides a welcome page and the `/healthz` health check, the client ships no pages, on purpose. Add yours at the
-paths in `client/src/lib/constants/routes.ts`; the proxy, the API client and the emails already send people there:
+Besides a welcome page (a live check of the API, database and Redis, and your first steps; replace
+`client/src/app/page.tsx` and delete `client/src/features/welcome/` when you are done with it) and the `/healthz`
+health check, the client ships no pages, on purpose. Add yours at the paths in `client/src/lib/constants/routes.ts`;
+the proxy, the API client and the emails already send people there:
 
 | Path | Your page | What to use |
 |---|---|---|

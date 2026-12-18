@@ -15,6 +15,7 @@ client/src/
 │   └── (main)/            the layout with Header and Footer for the rest
 ├── proxy.ts               runs before every page: CSP nonce, security headers, protected-page redirect
 ├── features/
+│   ├── welcome/           the welcome page's live status check; delete it when you replace page.tsx
 │   ├── auth/              useAuth, useCurrentUser, AuthInitializer, LoginForm, RegisterForm,
 │   │                      ForgotPasswordForm, LimitNotice, usePasswordReset, auth.service
 │   └── admin/             hooks and a service for stats, users and sessions
@@ -24,7 +25,7 @@ client/src/
 │   ├── constants/         routes.ts (every page path, PROTECTED_PATHS), api-endpoints.ts
 │   └── utils/             error and field-error parsing, safe redirects, paths, the session marker, forms
 ├── store/                 makeStore(): one Redux store per visitor
-└── styles/                theme tokens (light and dark) and fonts
+└── styles/                theme tokens (light and dark, black and white by default) and fonts
 ```
 
 ## Commands

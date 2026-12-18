@@ -3,6 +3,19 @@
 A generated project never changes after it is created: these notes say what new projects get. To bring an older
 project along, port the changes you need; the guides in [docs/](docs/) cover the ones that need care.
 
+## Unreleased
+
+- **Black-and-white theme.** `client/src/styles/themes/default.css` drops the warm cream and terracotta for a
+  monochrome palette: white page and near-black (`#0f0f10`) text and buttons in light mode, the reverse in dark,
+  see-through greys for fills and borders, and colour only for status (success, warning, destructive, info) and
+  charts. Token names are unchanged, so every component follows. The verification emails' button and link colour
+  (email module) changes from `#c15f3c` to `#0f0f10` to match.
+- **A new welcome page.** Left: a live check of the API (`/live`), the database (`/ready`) and the rest
+  (`/health`), each with its response time and a one-line fix when it fails. Right: three first steps (add the
+  sign-in pages, make yourself an admin, replace this page) with copyable commands. To remove it, replace
+  `client/src/app/page.tsx` and delete `client/src/features/welcome/`. The theme toggle is now a small round
+  sun/moon button.
+
 ## 5.1.0 (2026-12-18)
 
 - **Request guard: signed-in people are never banned with their office's address.** On a server built on this

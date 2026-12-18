@@ -54,10 +54,10 @@ async function deliverVerification(id: string, email: string): Promise<void> {
         <table width="100%" cellpadding="0" cellspacing="0" style="background-color: #f4f3ee; padding: 40px 20px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;">
           <tr>
             <td align="center">
-              <table width="100%" cellpadding="0" cellspacing="0" style="max-width: 480px; background-color: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.06); border-left: 4px solid #c15f3c;">
+              <table width="100%" cellpadding="0" cellspacing="0" style="max-width: 480px; background-color: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.06); border-left: 4px solid #0f0f10;">
                 <tr>
                   <td style="padding: 40px;">
-                    <p style="margin: 0 0 20px; font-size: 12px; font-weight: 600; color: #c15f3c; text-transform: uppercase; letter-spacing: 1.5px;">Account Verification</p>
+                    <p style="margin: 0 0 20px; font-size: 12px; font-weight: 600; color: #0f0f10; text-transform: uppercase; letter-spacing: 1.5px;">Account Verification</p>
                     <h1 style="margin: 0 0 8px; font-size: 22px; font-weight: 600; color: #1a170f;">Verify your account</h1>
                     <p style="margin: 0 0 28px; font-size: 15px; color: #6b6560; line-height: 1.6;">
                       Hello, please verify your email address to activate your account and get started.
@@ -75,7 +75,7 @@ async function deliverVerification(id: string, email: string): Promise<void> {
                     <div style="border-top: 1px solid #e8e6e1; padding-top: 20px;">
                       <p style="margin: 0; font-size: 12px; color: #b5b0a8; line-height: 1.5;">
                         If the button doesn't work, copy this link:<br/>
-                        <a href="${verifyUrl}" style="color: #c15f3c; text-decoration: underline; word-break: break-all;">${verifyUrl}</a>
+                        <a href="${verifyUrl}" style="color: #0f0f10; text-decoration: underline; word-break: break-all;">${verifyUrl}</a>
                       </p>
                     </div>
                   </td>
@@ -168,10 +168,10 @@ export async function verifyAccount(
         <table width="100%" cellpadding="0" cellspacing="0" style="background-color: #f4f3ee; padding: 40px 20px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;">
           <tr>
             <td align="center">
-              <table width="100%" cellpadding="0" cellspacing="0" style="max-width: 480px; background-color: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.06); border-left: 4px solid #c15f3c;">
+              <table width="100%" cellpadding="0" cellspacing="0" style="max-width: 480px; background-color: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.06); border-left: 4px solid #0f0f10;">
                 <tr>
                   <td style="padding: 40px;">
-                    <p style="margin: 0 0 20px; font-size: 12px; font-weight: 600; color: #c15f3c; text-transform: uppercase; letter-spacing: 1.5px;">Welcome</p>
+                    <p style="margin: 0 0 20px; font-size: 12px; font-weight: 600; color: #0f0f10; text-transform: uppercase; letter-spacing: 1.5px;">Welcome</p>
                     <h1 style="margin: 0 0 8px; font-size: 22px; font-weight: 600; color: #1a170f;">You're all set!</h1>
                     <p style="margin: 0 0 28px; font-size: 15px; color: #6b6560; line-height: 1.6;">
                       Hi ${safeName}, your account has been verified. You can now access all features of the app.

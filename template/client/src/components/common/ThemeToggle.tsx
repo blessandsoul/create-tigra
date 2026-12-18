@@ -8,52 +8,33 @@ import { Sun, Moon } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
 
-export function ThemeToggle(): React.ReactElement {
-  const { theme, setTheme } = useTheme();
+/**
+ * A round light/dark switch: shows a moon in light mode and a sun in dark mode.
+ *
+ * Both icons are rendered and CSS picks one through the `dark` class (set by next-themes on <html>), so the server
+ * render and the first client render are identical: next-themes only knows the real theme in the browser, and
+ * choosing the icon from `resolvedTheme` in JavaScript would flash or mismatch on hydration. The click reads
+ * `resolvedTheme` (a "system" preference resolves to light or dark) and switches to the other one.
+ */
+export function ThemeToggle({ className }: { className?: string }): React.ReactElement {
+  const { resolvedTheme, setTheme } = useTheme();
 
-  const selectLight = useCallback((): void => {
-    setTheme('light');
-  }, [setTheme]);
-
-  const selectDark = useCallback((): void => {
-    setTheme('dark');
-  }, [setTheme]);
+  const toggle = useCallback((): void => {
+    setTheme(resolvedTheme === 'dark' ? 'light' : 'dark');
+  }, [resolvedTheme, setTheme]);
 
   return (
-    <div className="flex flex-col items-center gap-3">
-      <p className="text-xs font-medium tracking-wider text-muted-foreground uppercase">
-        Appearance
-      </p>
-      <div className="flex gap-2 rounded-xl border border-border/50 bg-muted/50 p-1.5 transition-none">
-        <button
-          type="button"
-          onClick={selectLight}
-          aria-label="Switch to light mode"
-          className={cn(
-            'flex min-h-11 items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-transform duration-200 active:scale-[0.97]',
-            theme !== 'dark'
-              ? 'bg-background text-foreground shadow-sm'
-              : 'text-muted-foreground md:hover:text-foreground',
-          )}
-        >
-          <Sun className="h-4 w-4" />
-          Light
-        </button>
-        <button
-          type="button"
-          onClick={selectDark}
-          aria-label="Switch to dark mode"
-          className={cn(
-            'flex min-h-11 items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-transform duration-200 active:scale-[0.97]',
-            theme === 'dark'
-              ? 'bg-background text-foreground shadow-sm'
-              : 'text-muted-foreground md:hover:text-foreground',
-          )}
-        >
-          <Moon className="h-4 w-4" />
-          Dark
-        </button>
-      </div>
-    </div>
+    <button
+      type="button"
+      onClick={toggle}
+      aria-label="Switch between light and dark mode"
+      className={cn(
+        'inline-flex size-10 items-center justify-center rounded-full border border-border bg-background text-foreground transition-colors active:scale-[0.97] md:hover:bg-accent',
+        className,
+      )}
+    >
+      <Moon className="size-[18px] dark:hidden" aria-hidden="true" />
+      <Sun className="hidden size-[18px] dark:block" aria-hidden="true" />
+    </button>
   );
 }

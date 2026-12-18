@@ -1,92 +1,93 @@
 /*
- * Default Theme — warm neutral palette
- * Accent: Terracotta orange
- * Vibe: Earthy, warm, approachable
+ * Default Theme — monochrome: black and white, colour only for status
+ * Primary: near-black #0f0f10 in light mode, near-white #f9fafb in dark mode
+ * Greys: see-through black (light) and white (dark) steps, so a fill or hover layer reads the same on any surface
+ * Colour appears only where it carries meaning: success, warning, error, information and charts.
  *
- * This is the single theme file. Colors use HEX values.
+ * This is the single theme file. Colors use HEX (and RGBA for the see-through greys).
  * Light mode: :root selectors. Dark mode: .dark selectors.
- * To customize: edit the HEX values below.
+ * To customize: edit the values below; components only use these semantic tokens.
  */
 
 :root {
   --radius: 0.625rem;
-  /* Warm cream background with terracotta orange accent */
-  --background: #f4f3ee;
-  --foreground: #1a170f;
+  --background: #ffffff;
+  --foreground: #0f0f10;
   --card: #ffffff;
-  --card-foreground: #1a170f;
+  --card-foreground: #0f0f10;
   --popover: #ffffff;
-  --popover-foreground: #1a170f;
-  --primary: #c15f3c;
+  --popover-foreground: #0f0f10;
+  --primary: #0f0f10;
   --primary-foreground: #ffffff;
-  --secondary: #ebeae3;
-  --secondary-foreground: #302e25;
-  --muted: #ebeae3;
-  --muted-foreground: #b1ada1;
-  --accent: #ebeae3;
-  --accent-foreground: #302e25;
-  --destructive: #e7000b;
-  --border: #deddd4;
-  --input: #deddd4;
-  --ring: #c15f3c;
-  --success: #008339;
+  --secondary: rgba(0, 0, 0, 0.043);
+  --secondary-foreground: #0f0f10;
+  --muted: rgba(0, 0, 0, 0.043);
+  /* 60% black: 5.7:1 on white, readable secondary text */
+  --muted-foreground: rgba(0, 0, 0, 0.6);
+  --accent: rgba(0, 0, 0, 0.043);
+  --accent-foreground: #0f0f10;
+  --destructive: #dc2626;
+  --border: rgba(0, 0, 0, 0.1);
+  --input: rgba(0, 0, 0, 0.1);
+  --ring: #0f0f10;
+  --success: #16a34a;
   --success-foreground: #ffffff;
-  --warning: #e99b2a;
-  --warning-foreground: #242119;
-  --info: #0079bf;
+  --warning: #d97706;
+  --warning-foreground: #ffffff;
+  --info: #2563eb;
   --info-foreground: #ffffff;
-  --chart-1: #c15f3c;
-  --chart-2: #009689;
-  --chart-3: #104e64;
-  --chart-4: #ebc065;
-  --chart-5: #b1ada1;
-  --sidebar: #f0efe9;
-  --sidebar-foreground: #1a170f;
-  --sidebar-primary: #302e25;
-  --sidebar-primary-foreground: #f4f3ee;
-  --sidebar-accent: #ebeae3;
-  --sidebar-accent-foreground: #302e25;
-  --sidebar-border: #deddd4;
-  --sidebar-ring: #c15f3c;
+  --chart-1: #0f0f10;
+  --chart-2: #2563eb;
+  --chart-3: #737373;
+  --chart-4: #a3a3a3;
+  --chart-5: #d4d4d4;
+  --sidebar: #ffffff;
+  --sidebar-foreground: rgba(0, 0, 0, 0.55);
+  --sidebar-primary: #0f0f10;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: rgba(0, 0, 0, 0.043);
+  --sidebar-accent-foreground: #0f0f10;
+  --sidebar-border: rgba(0, 0, 0, 0.075);
+  --sidebar-ring: #0f0f10;
 }
 
 .dark {
-  /* Dark mode: inverted with same warm undertone */
-  --background: #15130d;
-  --foreground: #e9e8e3;
-  --card: #201e18;
-  --card-foreground: #e9e8e3;
-  --popover: #201e18;
-  --popover-foreground: #e9e8e3;
-  --primary: #d6724f;
-  --primary-foreground: #15130d;
-  --secondary: #2b2922;
-  --secondary-foreground: #e9e8e3;
-  --muted: #2b2922;
-  --muted-foreground: #928f85;
-  --accent: #2b2922;
-  --accent-foreground: #e9e8e3;
-  --destructive: #ff6467;
-  --border: rgba(255, 255, 250, 0.12);
-  --input: rgba(255, 255, 250, 0.15);
-  --ring: #d6724f;
-  --success: #009c50;
-  --success-foreground: #ffffff;
-  --warning: #faab3f;
-  --warning-foreground: #242119;
-  --info: #0099e0;
-  --info-foreground: #ffffff;
-  --chart-1: #d6724f;
-  --chart-2: #00bc7d;
-  --chart-3: #e5a658;
-  --chart-4: #a066df;
-  --chart-5: #e25969;
-  --sidebar: #201e18;
-  --sidebar-foreground: #e9e8e3;
-  --sidebar-primary: #d6724f;
-  --sidebar-primary-foreground: #e9e8e3;
-  --sidebar-accent: #2b2922;
-  --sidebar-accent-foreground: #e9e8e3;
-  --sidebar-border: rgba(255, 255, 250, 0.12);
-  --sidebar-ring: #d6724f;
+  /* Dark mode: near-black page, white primary; the bright status colours carry dark text for contrast */
+  --background: #0f0f10;
+  --foreground: #ffffff;
+  --card: #0f0f10;
+  --card-foreground: #ffffff;
+  --popover: #2e2e2e;
+  --popover-foreground: #ffffff;
+  --primary: #f9fafb;
+  --primary-foreground: #0f0f10;
+  --secondary: rgba(255, 255, 255, 0.043);
+  --secondary-foreground: #ffffff;
+  --muted: rgba(255, 255, 255, 0.043);
+  --muted-foreground: rgba(255, 255, 255, 0.64);
+  --accent: rgba(255, 255, 255, 0.043);
+  --accent-foreground: #ffffff;
+  --destructive: #f87171;
+  --border: rgba(255, 255, 255, 0.075);
+  --input: rgba(255, 255, 255, 0.1);
+  --ring: #e5e5e5;
+  --success: #34d399;
+  --success-foreground: #0f0f10;
+  --warning: #fbbf24;
+  --warning-foreground: #0f0f10;
+  --info: #5b9dff;
+  --info-foreground: #0f0f10;
+  --chart-1: #e5e5e5;
+  --chart-2: #5b9dff;
+  --chart-3: #94a3b8;
+  --chart-4: #64748b;
+  --chart-5: #334155;
+  --sidebar: #0f0f10;
+  --sidebar-foreground: rgba(255, 255, 255, 0.64);
+  --sidebar-primary: #f9fafb;
+  --sidebar-primary-foreground: #0f0f10;
+  --sidebar-accent: rgba(255, 255, 255, 0.075);
+  --sidebar-accent-foreground: #ffffff;
+  --sidebar-border: rgba(255, 255, 255, 0.075);
+  --sidebar-ring: #e5e5e5;
 }
