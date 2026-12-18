@@ -3,7 +3,7 @@
 A generated project never changes after it is created: these notes say what new projects get. To bring an older
 project along, port the changes you need; the guides in [docs/](docs/) cover the ones that need care.
 
-## Unreleased
+## 5.1.0 (2026-12-18)
 
 - **Request guard: signed-in people are never banned with their office's address.** On a server built on this
   template, one person working fast got their whole office (one shared IP) auto-banned for an hour. Now:
