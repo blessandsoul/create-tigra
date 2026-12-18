@@ -3,7 +3,7 @@
 A generated project never changes after it is created: these notes say what new projects get. To bring an older
 project along, port the changes you need; the guides in [docs/](docs/) cover the ones that need care.
 
-## Unreleased
+## 5.2.0 (2026-12-18)
 
 - **Black-and-white theme.** `client/src/styles/themes/default.css` drops the warm cream and terracotta for a
   monochrome palette: white page and near-black (`#0f0f10`) text and buttons in light mode, the reverse in dark,
@@ -14,8 +14,8 @@ project along, port the changes you need; the guides in [docs/](docs/) cover the
   (`/health`), each with its response time and a one-line fix when it fails. Right: three first steps (add the
   sign-in pages, make yourself an admin, replace this page) with copyable commands. To remove it, replace
   `client/src/app/page.tsx` and delete `client/src/features/welcome/`. The theme toggle is now a small round
-  sun/moon button. The logo (`client/public/logo.png`) and the favicon (`client/src/app/icon.png`) are now the same
-  greyscale image.
+  sun/moon button, and the page credits create-tigra's author. The logo (`client/public/logo.png`) and the
+  favicon (`client/src/app/icon.png`) are now the same greyscale image.
 
 ## 5.1.0 (2026-12-18)
 
