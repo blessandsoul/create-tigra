@@ -65,29 +65,33 @@ export default function WelcomePage(): React.ReactElement {
           <p className="mt-auto pt-4 text-xs text-muted-foreground">Generated with create-tigra</p>
         </section>
 
-        <ol className="grid content-start gap-10 px-6 py-10 sm:px-10 lg:px-14 lg:py-16">
-          {/* The template ships the sign-in forms but no pages (see the client README), so step 1 names the files to
-              create rather than linking to pages that do not exist yet. */}
-          <Step number={1} title="Add sign-up and sign-in pages">
-            <p>
-              The forms are ready. Put <Code>RegisterForm</Code> in <Code>src/app/(auth)/register/page.tsx</Code> and{' '}
-              <Code>LoginForm</Code> in <Code>src/app/(auth)/login/page.tsx</Code>. The client README lists every page
-              the app expects.
-            </p>
-          </Step>
+        {/* The steps keep a readable width (max-w-xl) and sit in the middle of their column, so a wide screen shows
+            a centred block instead of command lines stretched across the page. */}
+        <div className="flex items-center justify-center px-6 py-10 sm:px-10 lg:px-14 lg:py-16">
+          <ol className="grid w-full max-w-xl gap-10">
+            {/* The template ships the sign-in forms but no pages (see the client README), so step 1 names the files to
+                create rather than linking to pages that do not exist yet. */}
+            <Step number={1} title="Add sign-up and sign-in pages">
+              <p>
+                The forms are ready. Put <Code>RegisterForm</Code> in <Code>src/app/(auth)/register/page.tsx</Code> and{' '}
+                <Code>LoginForm</Code> in <Code>src/app/(auth)/login/page.tsx</Code>. The client README lists every page
+                the app expects.
+              </p>
+            </Step>
 
-          <Step number={2} title="Make yourself an admin">
-            <p>Sign up, then give your account the admin role from the server folder.</p>
-            <CopyCommand command="npm run make-admin -- you@example.com" />
-          </Step>
+            <Step number={2} title="Make yourself an admin">
+              <p>Sign up, then give your account the admin role from the server folder.</p>
+              <CopyCommand command="npm run make-admin -- you@example.com" />
+            </Step>
 
-          <Step number={3} title="Make this page yours">
-            <p>
-              Replace <Code>src/app/page.tsx</Code> with your own home page and delete <Code>src/features/welcome</Code>.
-            </p>
-            <CopyCommand command="code client/src/app/page.tsx" />
-          </Step>
-        </ol>
+            <Step number={3} title="Make this page yours">
+              <p>
+                Replace <Code>src/app/page.tsx</Code> with your own home page and delete <Code>src/features/welcome</Code>.
+              </p>
+              <CopyCommand command="code client/src/app/page.tsx" />
+            </Step>
+          </ol>
+        </div>
       </div>
     </main>
   );
