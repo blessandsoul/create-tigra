@@ -3,6 +3,13 @@
 A generated project never changes after it is created: these notes say what new projects get. To bring an older
 project along, port the changes you need; the guides in [docs/](docs/) cover the ones that need care.
 
+## 5.2.1 (2026-12-28)
+
+- **The website's server no longer holds finished pages in memory.** `client/src/app/providers.tsx` set a query
+  `gcTime` of 5 minutes. In the browser that is the default anyway; on the server it started a timer that kept every
+  rendered page in memory for those 5 minutes, so a crawler could grow the site by hundreds of MB. To fix an existing
+  project, delete that `gcTime` line and copy `client/src/app/__tests__/providers-server-memory.test.ts`.
+
 ## 5.2.0 (2026-12-18)
 
 - **Black-and-white theme.** `client/src/styles/themes/default.css` drops the warm cream and terracotta for a

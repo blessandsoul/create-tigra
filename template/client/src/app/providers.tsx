@@ -40,7 +40,9 @@ export function Providers({
         defaultOptions: {
           queries: {
             staleTime: 30 * 1000,
-            gcTime: 5 * 60 * 1000,
+            // No `gcTime` here. In the browser the default is already 5 minutes; on the server a
+            // lifetime set by us starts a timer that keeps every finished page in memory until it
+            // fires. Guarded by __tests__/providers-server-memory.test.ts.
             refetchOnWindowFocus: true,
             refetchOnMount: true,
             // One retry for flaky networks, but never for a "slow down" answer
